@@ -179,6 +179,21 @@ def test_focus_input_extracts_the_named_field_hint(text, expected):
     assert instant.focus_input_hint(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("сделай активным приложение Orca", "Orca"),
+        ("активируй Orca", "Orca"),
+        ("переключись на приложение Orca", "Orca"),
+        ("разверни приложение Orca", "Orca"),
+        ("открой приложение Orca", None),
+        ("введи текст Orca", None),
+    ],
+)
+def test_activate_app_command(text, expected):
+    assert instant.activate_app_command(text) == expected
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)

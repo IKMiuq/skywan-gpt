@@ -326,6 +326,24 @@ def test_local_live_focuses_the_named_input_field_without_the_planner(monkeypatc
     asyncio.run(run())
 
 
+def test_local_live_activates_a_named_app_without_the_planner(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, сделай активным приложение Orca")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        activated = []
+        monkeypatch.setattr(local_live, "activate_app", lambda app: activated.append(app) or {"pid": 123, "app": app})
+        calls = spy_start(s)
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: activated)
+        assert activated == ["Orca"]
+        assert calls == []
+        assert s.live.backend._typed_tail is None
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
 def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp_path):
     async def run():
         stt = ScriptedSTT("сделай заметку", "Компьютер, составь список покупок")

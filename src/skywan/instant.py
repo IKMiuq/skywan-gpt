@@ -132,6 +132,12 @@ _RU_FOCUS_SIGNAL = re.compile(
 _RU_FOCUS_FIELD = re.compile(r"\bпол[ея]\b[^.!?]{0,80}?(?:ввод|вод|введ)\w*", re.I)
 _RU_FOCUS_APP = re.compile(r"\bв\s+(?:приложении|окне|программе)\s+([^,.;!?]+)", re.I)
 _RU_FOCUS_DEEPSEEK = re.compile(r"\bDeepSeek(?:\s+Harness)?\b", re.I)
+_RU_ACTIVATE = re.compile(
+    r"^(?:(?:сделай|сделать)\s+активн(?:ым|ой)|(?:активируй|активировать)|"
+    r"(?:переключись|переключиться)(?:\s+на)?|(?:разверни|развернуть))\s+"
+    r"(?:(?:приложение|окно|программу)\s+)?(.+)$",
+    re.I,
+)
 _RU_OPEN = re.compile(r"^(?:открой|открыть|запусти|запустить)\s+(.+)$", re.I)
 _RU_APP_ALIASES = {
     "браузер": "Safari",
@@ -324,6 +330,16 @@ def focus_input_hint(text: str) -> str | None:
     if match is not None:
         return match.group(1).strip() or None
     return None
+
+
+def activate_app_command(text: str) -> str | None:
+    """The app named by «сделай активным приложение X» / «активируй X»."""
+    if not isinstance(text, str):
+        return None
+    match = _RU_ACTIVATE.match(_clean(text))
+    if match is None:
+        return None
+    return match.group(1).strip(" «»\"'") or None
 
 
 def _quoted(s: str) -> str | None:

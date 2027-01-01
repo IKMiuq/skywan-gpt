@@ -488,6 +488,26 @@ class LocalLiveBackend:
                         await self.session.emit("error", code="live", message=message)
                     continue
                 if utterance.addressed:
+                    app_to_activate = instant.activate_app_command(text)
+                    if app_to_activate is not None:
+                        self._turn_seq += 1
+                        self._pending = None
+                        self._typed_tail = None
+                        if self._running():
+                            await self._stop_current()
+                        await self._events.put(LiveEvent("transcript_in", text=text, final=True))
+                        result = activate_app(app_to_activate)
+                        _debug(f"activate app {app_to_activate!r}: {result}")
+                        if result.get("pid"):
+                            await self.session.emit(
+                                "live.transcript", role="agent", text=f"Активно: {result.get('app') or app_to_activate}.",
+                                final=True,
+                            )
+                        else:
+                            await self.session.emit(
+                                "say", text=f"Не нашла приложение {app_to_activate}. Проверьте название и повторите."
+                            )
+                        continue
                     focus, app = instant.focus_input_command(text)
                     if focus:
                         _debug(f"focus input field in {app or 'the frontmost app'}")
