@@ -746,11 +746,13 @@ class Session:
             if notify:
                 await self.emit("live.state", on=False, provider=agent.backend.name)
 
-    async def ax_query(self):
+    async def ax_query(self, app: str | None = None):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        reply = await self.request(
+            key, "ax.query", 2.0, query_id=key, **({"app": app} if app else {})
+        )
         if not reply:
             return None
         wins = reply.get("windows")

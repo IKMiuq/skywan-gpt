@@ -117,6 +117,13 @@ _RU_DELETE_TARGET = re.compile(
     r"(?:(?:только|часть|фрагмент|кусок)\s+)?(?:текст|слово)\b\s*[:,—–-]?\s*(.+)$",
     re.I,
 )
+_RU_FOCUS_INPUT = re.compile(
+    r"^(?:(?:поставь|поставить|переведи|перевести)\s+курсор|"
+    r"(?:сфокусируйся|сфокусироваться|фокус)\s*(?:на)?)\s+"
+    r"(?:(?:в|во)\s+)?поле(?:\s+для)?\s+(?:ввод[аеу]?|вода)"
+    r"(?:\s+(?:в|во)\s+(?:приложении|окне|программе)\s+(?P<app>.+))?$",
+    re.I,
+)
 _RU_OPEN = re.compile(r"^(?:открой|открыть|запусти|запустить)\s+(.+)$", re.I)
 _RU_APP_ALIASES = {
     "браузер": "Safari",
@@ -272,6 +279,20 @@ def delete_text_target(text: str) -> str | None:
     if not target or len(target) > MAX_TYPE_CHARS:
         return None
     return target
+
+
+def focus_input_command(text: str) -> tuple[bool, str | None]:
+    """Whether this asks to put the caret in an input field, and in which app.
+
+    The second value is the app named after «в приложении …», or None for the
+    frontmost app. Local Live resolves it through Accessibility (no planner).
+    """
+    if not isinstance(text, str):
+        return False, None
+    match = _RU_FOCUS_INPUT.match(_clean(text))
+    if match is None:
+        return False, None
+    return True, (match.group("app") or "").strip() or None
 
 
 def _quoted(s: str) -> str | None:

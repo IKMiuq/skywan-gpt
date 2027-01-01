@@ -146,6 +146,22 @@ def test_delete_text_target_is_only_the_named_suffix(text, expected):
     assert instant.delete_text_target(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("поставь курсор в поле для ввода", (True, None)),
+        ("поставь курсор в поле для вода в приложении DeepSeek Harness", (True, "DeepSeek Harness")),
+        ("поставь курсор в поле ввода", (True, None)),
+        ("сфокусируйся на поле ввода", (True, None)),
+        ("фокус на поле ввода", (True, None)),
+        ("введи текст привет", (False, None)),
+        ("открой поле ввода", (False, None)),
+    ],
+)
+def test_focus_input_prefers_the_named_application(text, expected):
+    assert instant.focus_input_command(text) == expected
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)

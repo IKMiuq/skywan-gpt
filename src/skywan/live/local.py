@@ -347,6 +347,53 @@ class LocalLiveBackend:
         s.start_instant(f"Удалить текст: {target}", instant.Intent("backspace", count=remove))
         return True
 
+    async def _focus_input(self, app: str | None) -> bool:
+        """Find the most likely input field through AX and click it."""
+        s = self.session
+        try:
+            elements = await s.ax_query(app)
+        except Exception as exc:
+            _debug(f"input focus query failed: {type(exc).__name__}: {str(exc)[:160]}")
+            return False
+        if not elements:
+            return False
+        text_roles = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
+        hints = ("сообщ", "ввод", "введите", "спрос", "ask", "message", "prompt", "search", "поиск")
+        candidates = []
+        for element in elements:
+            if not isinstance(element, dict) or element.get("role") not in text_roles:
+                continue
+            try:
+                x, y, w, h = (int(element.get(k, 0) or 0) for k in ("x", "y", "w", "h"))
+            except (TypeError, ValueError):
+                continue
+            if w <= 1 or h <= 1:
+                continue
+            label = " ".join(
+                str(element.get(k) or "") for k in ("title", "label", "placeholder", "id", "value")
+            ).casefold()
+            candidates.append((any(token in label for token in hints), w * h, x, y, w, h, element.get("role")))
+        if not candidates:
+            return False
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        _, _, x, y, w, h, role = candidates[0]
+        cx, cy = x + w // 2, y + h // 2
+        self._turn_seq += 1
+        self._pending = None
+        if self._running():
+            await s.stop()
+        try:
+            result = await s.live_act([f"click {cx} {cy}"])
+        except Exception as exc:
+            _debug(f"input focus click failed: {type(exc).__name__}: {str(exc)[:160]}")
+            return False
+        _debug(f"focused {role} at {cx},{cy} -> {result}")
+        return not any(
+            word in str(item).lower()
+            for item in (result or [])
+            for word in ("error", "denied", "busy", "no_target_app", "off_target")
+        )
+
     async def _run_voice(self) -> None:
         assert self.voice is not None
         try:
@@ -410,6 +457,21 @@ class LocalLiveBackend:
                         await self.session.emit("error", code="live", message=message)
                     continue
                 if utterance.addressed:
+                    focus, app = instant.focus_input_command(text)
+                    if focus:
+                        await self._events.put(LiveEvent("transcript_in", text=text, final=True))
+                        _debug(f"focus input field in {app or 'the frontmost app'}")
+                        if await self._focus_input(app):
+                            self._typed_tail = None
+                            await self.session.emit(
+                                "live.transcript", role="agent", text="Курсор в поле ввода.", final=True
+                            )
+                        else:
+                            where = f" в приложении {app}" if app else ""
+                            await self.session.emit(
+                                "say", text=f"Не нашла поле ввода{where}. Откройте нужное приложение и повторите."
+                            )
+                        continue
                     target = instant.delete_text_target(text)
                     if target is not None:
                         await self._events.put(LiveEvent("transcript_in", text=text, final=True))

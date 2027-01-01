@@ -267,6 +267,38 @@ def test_local_live_removes_a_named_suffix_of_text_it_typed(monkeypatch, tmp_pat
     asyncio.run(run())
 
 
+def test_local_live_focuses_the_named_input_field_without_the_planner(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, поставь курсор в поле для вода в приложении DeepSeek Harness")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        seen = []
+
+        async def ax_query(app=None):
+            seen.append(("query", app))
+            return [
+                {"role": "AXButton", "label": "Send", "x": 0, "y": 0, "w": 10, "h": 10},
+                {"role": "AXTextField", "placeholder": "Search", "x": 0, "y": 0, "w": 100, "h": 20},
+                {"role": "AXTextArea", "placeholder": "Отправьте сообщение", "x": 100, "y": 500, "w": 400, "h": 80},
+            ]
+
+        async def live_act(lines):
+            seen.append(("act", list(lines)))
+            return ["click 300 540 (ok)"]
+
+        s.ax_query = ax_query
+        s.live_act = live_act
+        calls = spy_start(s)
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: any(kind == "act" for kind, _ in seen))
+        assert seen == [("query", "DeepSeek Harness"), ("act", ["click 300 540"])]
+        assert calls == []
+        assert s.live.backend._pending is None
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
 def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp_path):
     async def run():
         stt = ScriptedSTT("сделай заметку", "Компьютер, составь список покупок")
