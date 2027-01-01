@@ -27,6 +27,21 @@ What happens to each utterance, in order:
 
 **Replies.** `say "..."` lines the model wrote are played through the local TTS after the task. Speaking cuts playback short; a blip that dies out within 150 ms after playback stopped is the speaker's own echo and is dropped, not transcribed into a task.
 
+## Live in the macOS app: local Whisper + ChatGPT plan
+
+This is the always-on path for the windowed app when **ChatGPT plan** is the selected planner:
+
+1. Install the local Whisper command in the Skywan environment. `make app` installs `mlx-whisper` on Apple Silicon; in an existing environment run `.venv/bin/python -m pip install mlx-whisper==0.4.3` (or use `openai-whisper` / `whisper-cli`), and make sure `codex login` is signed in with ChatGPT.
+2. In Settings → Models, turn on **Use my ChatGPT plan**. Skywan selects `local:whisper` for Live instead of Gemini Live, so neither `GEMINI_API_KEY` nor `OPENAI_API_KEY` is required.
+3. In Settings → Voice → **Live voice**, set the wake word. The default is `Мира`; matching is case-insensitive, and a comma-separated list adds alternatives. An empty field falls back to `Мира`.
+4. Open the popover and turn **Live** on. The microphone stays open. Audio is segmented by the energy VAD and transcribed on this Mac; only a final transcript containing the wake word is passed to the planner, with the wake word removed.
+
+For example, say **«Мира, открой браузер»**. Whisper runs locally, the word «Мира» is stripped, and the planner receives «открой браузер» through the normal task pipeline (safety gate, modes, confirmations, and on-screen replies). While a task runs, a new addressed request replaces it and «Мира, стоп» cancels it; unaddressed speech does not reach the planner. Replies use the voice chosen under Settings → Voice → Spoken replies (on-device by default).
+
+Nothing is sent to Gemini Live on this path, and the local backend itself forwards neither mic audio nor screen frames to a realtime provider. As with typed tasks, the planner receives the newest screenshot and the request only when a task runs; with ChatGPT plan that goes through the user's own Codex sign-in. The first real Whisper run downloads its model once; later runs are offline.
+
+**Permissions.** In the app, allow **Microphone** for Live and **Screen Recording** so the planner can see the screen. Acting (typing, clicking, opening apps) also needs **Accessibility**, and global stop/takeover shortcuts need **Input Monitoring** where the app asks for them. A CLI/test process launched without Screen Recording will report `no frames captured`; that is a permission problem, not a speech-to-text problem.
+
 ## API
 
 ```python

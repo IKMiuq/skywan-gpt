@@ -308,6 +308,13 @@ struct SettingsView: View {
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
             }
+            Section(header: FormHeader("Live voice")) {
+                LabeledContent("Wake word") {
+                    TextField("Мира", text: $state.wakeWord).textFieldStyle(.roundedBorder).frame(width: 220)
+                }
+                Text("With ChatGPT plan, Live transcribes on this Mac with Whisper and sends only speech that contains this word to the planner. Matching ignores case; separate alternatives with commas. Empty falls back to «\(LiveProviders.defaultWakeWord)». Applies when Live starts.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)
                 Picker("Voice engine", selection: $state.voiceEngine) {

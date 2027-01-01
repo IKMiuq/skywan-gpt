@@ -13,7 +13,7 @@ public enum ChatGPTPlan {
 
     /// The one line shown next to the option.
     public static let explainer =
-        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Skywan only runs the CLI and never reads your Codex sign-in."
+        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Skywan only runs the CLI and never reads your Codex sign-in. Live uses local Whisper with the wake word, so it needs no Gemini or OpenAI API key."
 
     public enum SignIn: Equatable, Sendable {
         case unchecked, missing, chatgpt, apiKey, signedOut, unknown

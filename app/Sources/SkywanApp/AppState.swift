@@ -152,6 +152,9 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Local Live: only speech containing this word reaches the planner.
+    /// Case-insensitive; comma-separated alternatives are allowed.
+    @Published var wakeWord: String { didSet { defaults.set(wakeWord, forKey: "wakeWord") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -197,6 +200,7 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        wakeWord = d.string(forKey: "wakeWord") ?? LiveProviders.defaultWakeWord
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -224,8 +228,19 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? liveSpec : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+    }
+
+    /// The Live backend that matches the selected planner. ChatGPT plan uses
+    /// local Whisper, so it never silently falls back to Gemini Live.
+    var liveSpec: String { LiveProviders.forApp(liveProvider, brainProvider: provider) }
+
+    /// Empty settings fall back to the default wake word instead of turning
+    /// the microphone into an always-recording command channel.
+    var liveWakeWord: String {
+        let trimmed = wakeWord.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? LiveProviders.defaultWakeWord : trimmed
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -298,7 +313,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: liveSpec)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -412,7 +427,7 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
-            if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
+            if self.live { s.startLive(provider: self.liveSpec, wake: self.liveWakeWord) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -423,7 +438,13 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            if let error = l.error {
+                self.liveDetail = error
+            } else if l.provider?.hasPrefix("local:") == true {
+                self.liveDetail = "Local Whisper · wake «\(self.liveWakeWord)»"
+            } else {
+                self.liveDetail = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            }
             if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
@@ -542,7 +563,7 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: liveSpec, wake: liveWakeWord) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 

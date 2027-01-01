@@ -171,6 +171,8 @@ class Config:
     live_provider: str = "gemini-live:gemini-4-live"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    live_wake: str = "Мира"  # local live: only speech containing this word reaches the planner
+    local_live_stt: str = "whisper:small"  # local live always transcribes on this Mac, never with a cloud STT key
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

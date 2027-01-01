@@ -202,8 +202,12 @@
     "LiveStart": {
       "x-events": ["live.start"], "x-direction": "client-to-brain", "x-swift": "LiveStart",
       "type": "object", "additionalProperties": false,
-      "properties": {"provider": {"type": ["string", "null"]}},
-      "examples": [{}]
+      "properties": {
+        "provider": {"type": ["string", "null"]},
+        "wake": {"type": ["string", "null"], "maxLength": 80,
+          "description": "Local Live only: wake word or comma-separated alternatives"}
+      },
+      "examples": [{}, {"provider": "local:whisper", "wake": "Мира"}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",

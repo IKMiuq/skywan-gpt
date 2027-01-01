@@ -132,6 +132,8 @@ skywan run --voice --continuous --wake skywan --stt whisper:small \
 
 In a continuous session instant commands ("scroll down", "打开 Safari") skip the model; everything else goes to the planner; "停 / stop / wait" cancels; `--idle-exit 120` ends the session after silence; Esc ×2 always stops. Local Whisper needs no key (`pip install openai-whisper`); GLM's `glm-asr` needs a separate resource pack.
 
+In the macOS app, choose **Settings → Models → Use my ChatGPT plan**, then turn **Live** on. Live then uses local Whisper (`whisper:small` by default; `make app` installs `mlx-whisper` on Apple Silicon) and the wake word from **Settings → Voice → Live voice** — `Мира` by default, case-insensitive and editable. Saying **«Мира, открой браузер»** sends only **«открой браузер»** to the ChatGPT plan planner; no Gemini or OpenAI API key is needed. «Мира, стоп» cancels the task, and a new addressed request replaces it. Screen Recording, Microphone, Accessibility and (for global stop/takeover) Input Monitoring are needed in the app. See [docs/voice.md](docs/voice.md#live-in-the-macos-app-local-whisper--chatgpt-plan).
+
 ## Control another Mac
 
 ```bash

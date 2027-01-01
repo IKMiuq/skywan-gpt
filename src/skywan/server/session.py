@@ -17,6 +17,7 @@ from .. import instant
 from ..audio.stt import make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
+from ..config import split_spec
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
@@ -83,6 +84,7 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        self.current_brain = None  # the planner of the active task, for voice barge-in
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -345,7 +347,7 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                await self.live_start(d.get("provider"), d.get("wake"))
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -481,6 +483,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        self.current_brain = b
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -547,6 +550,8 @@ class Session:
             await self.emit("error", code="task", message=f"Task failed: {type(exc).__name__}: {str(exc)[:160]}")
         self.tasks.done(t.id)
         self.current = None
+        if self.current_brain is b:
+            self.current_brain = None
         await self.publish_tasks()
         await self.label("Listening")
 
@@ -567,6 +572,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
+        self.current_brain = None
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
@@ -588,6 +594,7 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Skywan needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
+                self.current_brain = b
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
@@ -616,17 +623,33 @@ class Session:
             await self.emit("error", code="task", message=f"Task failed: {type(exc).__name__}: {str(exc)[:160]}")
         self.tasks.done(t.id)
         self.current = None
+        self.current_brain = None
         await self.publish_tasks()
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None):
+    async def live_start(self, provider=None, wake=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        if wake is not None and not isinstance(wake, str):
+            raise ValueError("invalid wake word")
+        wake = (wake or cfg.live_wake).strip()
+        if not wake:
+            wake = cfg.live_wake
+        if len(wake) > 80 or not wake.isprintable() or "\x00" in wake:
+            raise ValueError("invalid wake word")
+        spec = provider or cfg.live_provider
+        if split_spec(spec)[0].lower() == "local":
+            # Local Live reuses ContinuousVoice and the normal planner; it has
+            # no realtime provider and needs no Gemini/OpenAI API key.
+            backend = make_backend(
+                spec, cfg, silence_ms=cfg.live_silence_ms, wake=wake, session=self
+            )
+        else:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
         grounder = None
         if cfg.grounder:
             try:
@@ -639,9 +662,15 @@ class Session:
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
-        except Exception:
+        except Exception as exc:
             await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
+            message = "cannot start the live session"
+            if split_spec(spec)[0].lower() == "local":
+                # Local setup failures are actionable (for example, no local
+                # Whisper installed); do not hide the reason behind the
+                # realtime providers' generic message.
+                message = f"local voice could not start: {type(exc).__name__}: {str(exc)[:160]}"
+            await self.emit("live.state", on=False, provider=backend.name, error=message)
             raise ValueError("live session failed to start")
         self.live = agent
         self.audio.clear()
@@ -711,6 +740,7 @@ class Session:
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None
+        self.current_brain = None
         self.stopping = False
         if notify:
             await self.label("Paused")

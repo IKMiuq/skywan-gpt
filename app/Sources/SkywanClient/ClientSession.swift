@@ -327,10 +327,10 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
+    public func startLive(provider: String? = nil, wake: String? = nil) {
         stopped = false
         tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider))
+        send(EventType.liveStart, LiveStart(provider: provider, wake: wake))
     }
 
     public func stopLive() {
@@ -548,10 +548,12 @@ public final class ClientSession {
                            clip: inkClip(m)))
     }
 
-    /// A `say` line: the bubble, and the voice unless Live is talking itself.
+    /// A `say` line: the bubble, and the voice unless a realtime Live model
+    /// is talking itself. Local Live has no realtime voice, so it lets the
+    /// selected on-device/cloud speech engine read these lines.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if (live == nil || live?.provider?.hasPrefix("local:") == true), !stopped { speaker?.speak(text) }
         events.say(text)
     }
 

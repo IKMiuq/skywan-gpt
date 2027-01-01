@@ -25,6 +25,9 @@ LIVE_VENDORS = {
     "qwen-omni": "qwen",
     "dashscope": "qwen",
     "fake": "fake",
+    # Local microphone -> Whisper -> wake word -> the ordinary planner.  This
+    # is what the macOS app uses for ChatGPT plan, so no realtime key is needed.
+    "local": "local",
 }
 
 

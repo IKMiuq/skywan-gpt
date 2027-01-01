@@ -132,10 +132,19 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `skywan-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+    /// Local always-on voice: Whisper + wake word + the selected planner, no
+    /// realtime provider or API key. Used automatically with ChatGPT plan.
+    public static let local = "local:whisper"
+    public static let defaultWakeWord = "Мира"
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai", "local"]
 
-    /// `spec` when the app may use it, else the default.
-    public static func forApp(_ spec: String?) -> String {
+    /// `spec` when the app may use it, else the default. ChatGPT plan always
+    /// runs local voice: its brain is already signed in through Codex, so
+    /// Live must not require a separate Gemini or OpenAI API key.
+    public static func forApp(_ spec: String?, brainProvider: String? = nil) -> String {
+        if brainProvider?.caseInsensitiveCompare(ChatGPTPlan.providerName) == .orderedSame {
+            return local
+        }
         guard let s = spec, let vendor = s.split(separator: ":").first.map(String.init),
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
@@ -144,7 +153,13 @@ public enum LiveProviders {
 
 public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
-    public init(provider: String? = nil) { self.provider = provider }
+    /// Local Live only: words that wake the microphone ("Мира", or a
+    /// comma-separated list). Ignored by realtime providers.
+    public var wake: String?
+    public init(provider: String? = nil, wake: String? = nil) {
+        self.provider = provider
+        self.wake = wake
+    }
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
