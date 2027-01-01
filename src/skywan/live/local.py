@@ -356,6 +356,7 @@ class LocalLiveBackend:
             _debug(f"input focus query failed: {type(exc).__name__}: {str(exc)[:160]}")
             return False
         if not elements:
+            _debug(f"AX query for {app or 'the frontmost app'}: no elements")
             return False
         text_roles = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
         hints = ("сообщ", "ввод", "введите", "спрос", "ask", "message", "prompt", "search", "поиск")
@@ -373,6 +374,11 @@ class LocalLiveBackend:
                 str(element.get(k) or "") for k in ("title", "label", "placeholder", "id", "value")
             ).casefold()
             candidates.append((any(token in label for token in hints), w * h, x, y, w, h, element.get("role")))
+            _debug(
+                f"AX text candidate {element.get('role')} at {x},{y} {w}x{h} "
+                f"label={label[:80]!r}"
+            )
+        _debug(f"AX query for {app or 'the frontmost app'}: {len(elements)} elements, {len(candidates)} text fields")
         if not candidates:
             return False
         candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -459,19 +465,15 @@ class LocalLiveBackend:
                 if utterance.addressed:
                     focus, app = instant.focus_input_command(text)
                     if focus:
-                        await self._events.put(LiveEvent("transcript_in", text=text, final=True))
                         _debug(f"focus input field in {app or 'the frontmost app'}")
                         if await self._focus_input(app):
+                            await self._events.put(LiveEvent("transcript_in", text=text, final=True))
                             self._typed_tail = None
                             await self.session.emit(
                                 "live.transcript", role="agent", text="Курсор в поле ввода.", final=True
                             )
-                        else:
-                            where = f" в приложении {app}" if app else ""
-                            await self.session.emit(
-                                "say", text=f"Не нашла поле ввода{where}. Откройте нужное приложение и повторите."
-                            )
-                        continue
+                            continue
+                        _debug("AX input focus unavailable; falling back to the planner")
                     target = instant.delete_text_target(text)
                     if target is not None:
                         await self._events.put(LiveEvent("transcript_in", text=text, final=True))
