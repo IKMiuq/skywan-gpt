@@ -5,7 +5,7 @@ import wave
 import pytest
 
 from skywan.audio import stt as stt_module
-from skywan.audio.stt import WhisperCLI, make_stt, mlx_whisper_model, pcm_to_wav
+from skywan.audio.stt import WhisperCLI, make_stt, mlx_whisper_model, normalize_transcript, pcm_to_wav
 from skywan.config import Config
 
 
@@ -13,6 +13,26 @@ def test_make_stt_whisper_spec(monkeypatch):
     monkeypatch.setenv("SKYWAN_WHISPER_CLI", "/usr/bin/true")
     stt = make_stt("whisper:small", Config())
     assert isinstance(stt, WhisperCLI) and stt.model == "small" and stt.name == "whisper:small"
+
+
+def test_defaults_are_local_whisper_small_in_russian(monkeypatch):
+    monkeypatch.setenv("SKYWAN_WHISPER_CLI", "/usr/bin/true")
+    for key in ("SKYWAN_WHISPER_LANGUAGE", "SKYWAN_WHISPER_PROMPT"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = Config()
+    assert (cfg.stt, cfg.stt_language) == ("whisper:small", "ru")
+    assert "Orca" in cfg.stt_prompt and "YouTube" in cfg.stt_prompt
+    stt = make_stt(cfg.stt, cfg)
+    assert stt.language == "ru" and stt.initial_prompt == cfg.stt_prompt
+
+
+def test_russian_brand_aliases_fix_local_transcripts():
+    assert normalize_transcript("попроси орку открыть ютуб и чат гпт") == "попроси Orca открыть YouTube и ChatGPT"
+    assert normalize_transcript("дип сик и заметка") == "DeepSeek и заметка"
+    # Whisper with the Latin brand prompt often produces mixed scripts.
+    assert normalize_transcript("попроси Orку и Oркой") == "попроси Orca и Orca"
+    # Whole words only; ordinary Russian text is not rewritten.
+    assert normalize_transcript("оркестр, орки и ютубчик") == "оркестр, орки и ютубчик"
 
 
 def test_missing_cli_is_a_clear_error(monkeypatch, tmp_path):
@@ -35,6 +55,19 @@ def test_whisper_cli_is_found_beside_the_venv_python(monkeypatch, tmp_path):
     monkeypatch.setattr(stt_module.shutil, "which", lambda _name: None)
     assert stt_module.local_whisper_cli() == str(exe)
     assert WhisperCLI("small").cli == str(exe)
+
+
+def test_clean_path_launch_still_finds_mlx_whisper_in_this_venv(monkeypatch):
+    """Finder starts the app without activation, SKYWAN_* variables or a user PATH."""
+    import sys
+    from pathlib import Path
+
+    expected = Path(sys.executable).parent / "mlx_whisper"
+    if not expected.is_file():
+        pytest.skip("mlx-whisper is not installed in this test venv")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    monkeypatch.delenv("SKYWAN_WHISPER_CLI", raising=False)
+    assert WhisperCLI("small").cli == str(expected)
 
 
 def test_mlx_whisper_maps_short_model_names():
@@ -65,6 +98,31 @@ def test_whisper_cli_passes_mlx_repo_not_short_alias(monkeypatch):
     assert asyncio.run(stt.transcribe(b"\0\0" * 160, 16000)) == ""
     cmd = list(seen["cmd"])
     assert cmd[cmd.index("--model") + 1] == "mlx-community/whisper-small-mlx"
+
+
+def test_whisper_prompt_reaches_an_adapter_that_supports_it(monkeypatch):
+    import asyncio
+
+    seen = []
+
+    class Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def fake_exec(*cmd, **kwargs):
+        seen.append(list(cmd))
+        return Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    mlx = WhisperCLI("small", cli="/tmp/mlx_whisper", language="ru", initial_prompt="Orca, ChatGPT, YouTube")
+    legacy = WhisperCLI("small", cli="/tmp/whisper", language="ru", initial_prompt="Orca, ChatGPT, YouTube")
+    asyncio.run(mlx.transcribe(b"\0\0" * 160, 16000))
+    asyncio.run(legacy.transcribe(b"\0\0" * 160, 16000))
+    assert "--language" in seen[0] and "ru" in seen[0]
+    assert seen[0][seen[0].index("--initial-prompt") + 1] == "Orca, ChatGPT, YouTube"
+    assert seen[1][seen[1].index("--initial_prompt") + 1] == "Orca, ChatGPT, YouTube"
 
 
 @pytest.mark.skipif(not shutil.which("whisper"), reason="openai-whisper CLI not installed")

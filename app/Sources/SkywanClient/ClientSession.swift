@@ -511,6 +511,9 @@ public final class ClientSession {
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true { voice.flush() }
+                // Local Live speaks through the normal speech engine, not a
+                // realtime audio stream: user speech must stop it here.
+                if a.who == "user", a.active, live?.provider?.hasPrefix("local:") == true { speaker?.stop() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }

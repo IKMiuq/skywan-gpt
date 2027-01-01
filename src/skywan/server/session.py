@@ -22,6 +22,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..memory import Memory
+from ..orca_bridge import OrcaError, send_instruction as send_orca_instruction
 from ..providers import get_provider
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -471,6 +472,8 @@ class Session:
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
+                if intent.kind == "orca":
+                    return self.start_orca(text, intent, mode)
                 return self.start_instant(text, intent, mode, decider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -552,6 +555,51 @@ class Session:
         self.current = None
         if self.current_brain is b:
             self.current_brain = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    # ------------------------------------------------------------- Orca bridge
+    def start_orca(self, text, intent, mode=None):
+        """Queue a voice/text instruction for the configured existing Orca agent."""
+        self.validate_mode(mode or self.mode)
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant="orca")
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self.current_brain = None
+        self.job = asyncio.create_task(self.run_orca(t, intent))
+        return self.describe(t)
+
+    async def run_orca(self, t, intent):
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            if self.mode == "guide":
+                raise OrcaError("Guide mode never sends to Orca.")
+            receipt = await send_orca_instruction(
+                intent.text, config=self.cfg, dry_run=self.mode == "dry-run"
+            )
+            message = receipt.message
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+        except OrcaError as exc:
+            message = str(exc)
+            if not message.lower().startswith("orca"):
+                message = "Orca: " + message
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+            await self.emit("error", code="orca", message=message[:300])
+        except Exception as exc:
+            message = f"Orca bridge failed: {type(exc).__name__}: {str(exc)[:160]}"
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+            await self.emit("error", code="orca", message=message[:300])
+        self.tasks.done(t.id)
+        self.current = None
         await self.publish_tasks()
         await self.label("Listening")
 

@@ -7,6 +7,9 @@
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
+    пауза / поставь видео на паузу -> press space (no model)
+    открой браузер             -> open "Safari" (the built-in browser on macOS)
+    попроси Orca … / отправь в Orca: … -> the configured Orca bridge
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
 
@@ -61,6 +64,42 @@ _REPEAT = re.compile(
     re.I,
 )
 
+# ---- Russian instant commands and the Orca bridge ----------------------------
+_RU_PAUSE = re.compile(
+    r"^(?:пауза(?:\s+видео)?|поставь(?:\s+видео)?\s+на\s+паузу|приостанови(?:\s+видео)?|останови\s+видео)$",
+    re.I,
+)
+_EN_PAUSE_VIDEO = re.compile(r"^(?:pause|pause the video|pause video)$", re.I)
+_RU_OPEN = re.compile(r"^(?:открой|открыть|запусти|запустить)\s+(.+)$", re.I)
+_RU_APP_ALIASES = {
+    "браузер": "Safari",
+    "сафари": "Safari",
+    "safari": "Safari",
+    "хром": "Google Chrome",
+    "chrome": "Google Chrome",
+    "google chrome": "Google Chrome",
+    "калькулятор": "Calculator",
+    "заметки": "Notes",
+    "терминал": "Terminal",
+    "настройки": "System Settings",
+    "почта": "Mail",
+    "календарь": "Calendar",
+    "файндер": "Finder",
+    "музыка": "Music",
+    "фотографии": "Photos",
+}
+_ORCA_NAME = r"(?:[OoОо][RrРр][CcСс][AaАа]|[OoОо0][RrРрPp][KkКк][AaАаУуЕеОо][йЙ]?)"
+_ORCA_RU = re.compile(
+    rf"^(?:(?:попроси|попросить|скажи|вели)\s+{_ORCA_NAME}(?:\s*,?\s*(?:чтобы|что\s+бы))?|"
+    rf"(?:отправь|передай|перешли|пошли)\s+(?:это\s+)?(?:в\s+)?{_ORCA_NAME}(?:\s+сообщение)?)"
+    r"\s*[:,—–-]?\s*(.+)$",
+    re.I,
+)
+_ORCA_EN = re.compile(
+    r"^(?:(?:ask|tell)\s+orca(?:\s+to)?|send\s+(?:this\s+)?to\s+orca)\s*[:,—–-]?\s*(.+)$",
+    re.I,
+)
+
 # ---- 中文即时指令 ------------------------------------------------------------
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 _ZH_POLITE = re.compile(
@@ -90,7 +129,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | orca
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -105,6 +144,33 @@ def _clean(text: str) -> str:
     s = _POLITE.sub("", s)
     s = re.sub(r"\s+please$", "", s, flags=re.I)
     return s.rstrip(" .!").strip()
+
+
+def orca_instruction(text: str) -> str | None:
+    """The instruction after an explicit "ask Orca / send to Orca" voice phrase."""
+    if not isinstance(text, str):
+        return None
+    s = _clean(text)
+    m = _ORCA_RU.match(s) or _ORCA_EN.match(s)
+    if not m:
+        return None
+    instruction = m.group(1).strip().strip(_SEPARATORS_FOR_ORCA)
+    return instruction or None
+
+
+_SEPARATORS_FOR_ORCA = " \t\r\n,，。.!！?？:：;；、\"'“”‘’()（）[]【】"
+
+
+def _match_ru(s: str) -> Intent | None:
+    if _RU_PAUSE.match(s) or _EN_PAUSE_VIDEO.match(s):
+        return Intent("press", keys=("space",))
+    m = _RU_OPEN.match(s)
+    if m:
+        name = re.sub(r"\s+(?:приложение|апп|app)$", "", m.group(1).strip(), flags=re.I).strip()
+        app = _RU_APP_ALIASES.get(name.casefold())
+        if app:
+            return Intent("open", text=app)
+    return None
 
 
 def _quoted(s: str) -> str | None:
@@ -207,6 +273,12 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     s = _clean(text)
     if not s:
         return None
+    instruction = orca_instruction(s)
+    if instruction:
+        return Intent("orca", text=instruction)
+    ru = _match_ru(s)
+    if ru is not None:
+        return ru
     if _CJK.search(s):
         return _match_zh(s, last_scroll=last_scroll, now=now)
     low = s.lower()
@@ -325,6 +397,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)]
     if k == "open":
         return ["open " + quote(intent.text)]
+    if k == "orca":
+        raise InstantError("Orca instructions are sent by the Orca bridge, not as Skywan command lines.")
     if k == "click":
         if pointer is None:
             raise InstantError("Point at what to click, then hold the talk keys and say “click”: "

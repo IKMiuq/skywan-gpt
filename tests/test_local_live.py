@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import json
 import math
 from io import BytesIO
 
@@ -42,6 +43,14 @@ class ScriptedSTT:
     async def transcribe(self, pcm, rate):
         self.rates.append(rate)
         return self.texts.pop(0) if self.texts else ""
+
+
+class FakeWS:
+    def __init__(self):
+        self.text = []
+
+    async def send(self, message):
+        self.text.append(json.loads(message))
 
 
 async def until(pred, timeout=5.0):
@@ -98,7 +107,7 @@ def spy_start(s):
 
 def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypatch, tmp_path):
     async def run():
-        stt = ScriptedSTT("Мира, открой браузер")
+        stt = ScriptedSTT("Мира, составь план поездки")
         s, seen = make_session(monkeypatch, tmp_path, stt)
         calls = spy_start(s)
         # Explicit local spec: the config default (Gemini Live) must be ignored
@@ -111,11 +120,12 @@ def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypa
 
         await feed(s)
         await until(lambda: s.tasks.list() and s.current is None and s.job is not None and s.job.done())
-        await until(lambda: s.live.user_text == "открой браузер")
+        await until(lambda: s.live.user_text == "составь план поездки")
 
-        assert calls == ["открой браузер"]
-        assert s.tasks.list()[-1].title == "открой браузер"
+        assert calls == ["составь план поездки"]
+        assert s.tasks.list()[-1].title == "составь план поездки"
         assert s.tasks.list()[-1].status == "done"
+        assert any(active for _, active in s.live.metrics.speech_events)  # barge-in signal for app TTS
         assert stt.rates and set(stt.rates) == {16000}  # the app's 24 kHz was resampled locally
         await s.live_stop()
 
@@ -124,7 +134,7 @@ def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypa
 
 def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp_path):
     async def run():
-        stt = ScriptedSTT("открой браузер", "Компьютер, открой калькулятор")
+        stt = ScriptedSTT("сделай заметку", "Компьютер, составь список покупок")
         s, _ = make_session(monkeypatch, tmp_path, stt)
         calls = spy_start(s)
         # The custom wake word also proves the default is replaceable and
@@ -137,8 +147,8 @@ def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp
 
         await feed(s)
         await until(lambda: s.tasks.list() and s.current is None and s.job is not None and s.job.done())
-        assert calls == ["открой калькулятор"]
-        assert s.tasks.list()[-1].title == "открой калькулятор"
+        assert calls == ["составь список покупок"]
+        assert s.tasks.list()[-1].title == "составь список покупок"
         await s.live_stop()
 
     asyncio.run(run())
@@ -146,7 +156,7 @@ def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp
 
 def test_russian_stop_word_cancels_the_running_local_live_task(monkeypatch, tmp_path):
     async def run():
-        stt = ScriptedSTT("Мира, открой браузер", "Мира, стоп")
+        stt = ScriptedSTT("Мира, составь план поездки", "Мира, стоп")
         s, _ = make_session(monkeypatch, tmp_path, stt, ttft_ms=5000)
         await s.live_start("local:whisper")
         await feed(s)
@@ -166,7 +176,7 @@ def test_russian_stop_word_cancels_the_running_local_live_task(monkeypatch, tmp_
 
 def test_new_addressed_request_replaces_the_running_local_live_task(monkeypatch, tmp_path):
     async def run():
-        stt = ScriptedSTT("Мира, открой браузер", "Мира, открой калькулятор")
+        stt = ScriptedSTT("Мира, составь план поездки", "Мира, составь список покупок")
         s, _ = make_session(monkeypatch, tmp_path, stt, ttft_ms=5000)
         await s.live_start("local:whisper")
         await feed(s)
@@ -177,10 +187,56 @@ def test_new_addressed_request_replaces_the_running_local_live_task(monkeypatch,
         await until(lambda: s.live.backend.voice.counts["utterances"] >= 2)
         await until(lambda: len(s.tasks.list()) == 2 and s.current is not None)
         tasks = s.tasks.list()
-        assert [t.title for t in tasks] == ["открой браузер", "открой калькулятор"]
+        assert [t.title for t in tasks] == ["составь план поездки", "составь список покупок"]
         assert s.describe(tasks[0])["state"] == "stopped"
         assert s.describe(tasks[1])["state"] == "active"
         await s.stop()
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_local_live_voice_orca_uses_the_configured_bridge_and_reports_status(monkeypatch, tmp_path):
+    from skywan.orca_bridge import OrcaReceipt
+    import skywan.server.session as session_module
+
+    async def run():
+        calls = []
+
+        async def fake_send(text, *, config, runner=None, timeout_s=12.0, status_timeout_s=6.0, dry_run=False):
+            calls.append((text, dry_run))
+            return OrcaReceipt(target="orca_session_id:abc", request_id="req-42")
+
+        monkeypatch.setattr(session_module, "send_orca_instruction", fake_send)
+        stt = ScriptedSTT("Мира, попроси Orca создать заметку: отпуск")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        s.modes.add("background")
+        s.mode = "background"
+        ws = FakeWS()
+        s.ws = ws
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: calls and s.tasks.list() and s.current is None and s.job is not None and s.job.done())
+        assert calls == [("создать заметку: отпуск", False)]
+        says = [event["data"]["text"] for event in ws.text if event["type"] == "say"]
+        assert "Orca: поручение отправлено (запрос req-42)" in says
+        assert any(event["type"] == "task.updated" and event["data"]["state"] == "done" for event in ws.text)
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_local_live_orca_without_target_is_a_clear_error(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, попроси Orca создать заметку: отпуск")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        ws = FakeWS()
+        s.ws = ws
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: s.tasks.list() and s.current is None and s.job is not None and s.job.done())
+        errors = [event["data"]["message"] for event in ws.text if event["type"] == "error"]
+        assert errors and "orca_target" in errors[-1] and "~/.config/skywan/config.toml" in errors[-1]
         await s.live_stop()
 
     asyncio.run(run())

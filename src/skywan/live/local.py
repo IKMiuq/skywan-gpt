@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 from typing import AsyncIterator, Sequence
 
-from ..audio.continuous import STOP, ContinuousVoice
+from ..audio.continuous import STOP, ContinuousVoice, media_pause_word
 from ..audio.stt import make_stt
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, resample_pcm16
@@ -135,6 +135,9 @@ class LocalLiveBackend:
 
     def _speech_started(self) -> None:
         """Pause a running planner softly; only a real request replaces it."""
+        # Let the client stop its local TTS as soon as the user starts talking,
+        # the same barge-in the realtime backends get from their VAD events.
+        self._events.put_nowait(LiveEvent("activity", active=True))
         brain = getattr(self.session, "current_brain", None)
         if brain is not None and self._running():
             brain.interrupt("voice: the user started speaking")
@@ -184,7 +187,12 @@ class LocalLiveBackend:
                     continue
                 if utterance.is_command == STOP:
                     await self._events.put(LiveEvent("transcript_in", text=utterance.text, final=True))
-                    await self._stop_current()
+                    if self._running():
+                        await self._stop_current()
+                    elif media_pause_word(utterance.text):
+                        # No Skywan task is active: "stop" is the quick media
+                        # pause (Space), never a planner call.
+                        await self._submit("пауза")
                     continue
                 if not utterance.text:
                     continue

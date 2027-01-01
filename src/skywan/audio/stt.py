@@ -175,22 +175,53 @@ def local_whisper_cli() -> str:
     return ""
 
 
+_WHISPER_ALIASES = (
+    # The prompt often yields mixed-script spellings such as "Orку" or "Oрку".
+    (re.compile(r"(?<![\w-])[OoОо0][RrРрPp][KkКк][AaАаУуЕеОо][йЙ]?(?![\w-])", re.I), "Orca"),
+    (re.compile(r"(?<!\w)(?:чат[\s-]*(?:гпт|джипити))(?!\w)", re.I), "ChatGPT"),
+    (re.compile(r"(?<!\w)дип[\s-]*сик[ауеом]*?(?!\w)", re.I), "DeepSeek"),
+    (re.compile(r"(?<!\w)ю[\s-]*туб[ауеом]*?(?!\w)", re.I), "YouTube"),
+)
+
+
+def normalize_transcript(text: str) -> str:
+    """Fix the few Latin names local Whisper commonly spells in Cyrillic.
+
+    This small, conservative dictionary backs the initial prompt (and covers
+    adapters that do not accept a prompt). Only whole-word names are changed;
+    ordinary Russian text is left alone."""
+    for pattern, replacement in _WHISPER_ALIASES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 class WhisperCLI:
     """Local Whisper through its command line: openai-whisper's `whisper`
     (default when installed), `mlx_whisper` (Apple Silicon) or `whisper-cli`.
     The WAV is written to a temp dir and the `.txt` next to it is read back.
     No key; the model downloads once, then runs offline."""
 
-    def __init__(self, model: str, cli: str | None = None, language: str | None = None, timeout_s: float = 90):
+    def __init__(
+        self,
+        model: str,
+        cli: str | None = None,
+        language: str | None = None,
+        timeout_s: float = 90,
+        initial_prompt: str | None = None,
+    ):
         self.model = model or "small"
         self.cli = cli or os.environ.get("SKYWAN_WHISPER_CLI") or local_whisper_cli()
         self.language = language or os.environ.get("SKYWAN_WHISPER_LANGUAGE") or None
+        self.initial_prompt = initial_prompt or None
         self.timeout_s = timeout_s
         self.name = f"whisper:{self.model}"
         self.last_ms = 0.0
         self.supports_partials = False  # a CLI call takes seconds; live partials would only compete for the CPU
         if not self.cli:
-            raise RuntimeError("no local Whisper found: pip install openai-whisper (or mlx-whisper), or pick another --stt")
+            raise RuntimeError(
+                "no local Whisper found: install mlx-whisper (Apple Silicon) or openai-whisper in Skywan's "
+                "environment, e.g. .venv/bin/python -m pip install mlx-whisper==0.4.3, or pick another --stt"
+            )
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         t0 = time.perf_counter()
@@ -198,23 +229,34 @@ class WhisperCLI:
             wav = Path(d) / "audio.wav"
             wav.write_bytes(pcm_to_wav(pcm, rate))
             name = Path(self.cli).name
+            lang = (self.language or "").lower()
+            # The default prompt names Russian brands. Do not feed it to a
+            # recognizer explicitly configured for another language.
+            prompt = self.initial_prompt if lang in ("", "ru", "russian") else None
             if name.startswith("whisper-cli") or name.startswith("whisper_cpp"):  # whisper.cpp: -m model -f wav -otxt -of prefix
                 cmd = [self.cli, "-m", self.model, "-f", str(wav), "-otxt", "-of", str(Path(d) / "audio")]
                 if self.language:
                     cmd += ["-l", self.language]
+                if prompt:
+                    cmd += ["--prompt", prompt]
             elif name == "mlx_whisper":  # dash-style flags
                 cmd = [self.cli, str(wav), "--model", mlx_whisper_model(self.model), "--output-dir", d,
                        "--output-format", "txt", "--verbose", "False"]
                 if self.language:
                     cmd += ["--language", self.language]
                 if self.language in ("zh", "Chinese", "yue"):
-                    cmd += ["--initial-prompt", "以下是普通话的句子。"]
+                    cmd += ["--initial-prompt", "以下是普通话的句子。" + (f" {prompt}" if prompt else "")]
+                elif prompt:
+                    cmd += ["--initial-prompt", prompt]
             else:  # openai-whisper: underscore flags
                 cmd = [self.cli, str(wav), "--model", self.model, "--output_dir", d, "--output_format", "txt"]
                 if self.language:
                     cmd += ["--language", self.language]
                 if self.language in ("zh", "Chinese", "yue"):
-                    cmd += ["--initial_prompt", "以下是普通话的句子。"]  # nudges simplified characters
+                    # nudges simplified characters
+                    cmd += ["--initial_prompt", "以下是普通话的句子。" + (f" {prompt}" if prompt else "")]
+                elif prompt:
+                    cmd += ["--initial_prompt", prompt]
             env = dict(os.environ)
             # httpx (model downloads) rejects "[::1]" in NO_PROXY; rewrite it.
             for k in ("NO_PROXY", "no_proxy"):
@@ -230,9 +272,13 @@ class WhisperCLI:
                 raise RuntimeError(f"local Whisper timed out after {self.timeout_s:.0f} s")
             self.last_ms = (time.perf_counter() - t0) * 1000
             if proc.returncode != 0:
-                raise RuntimeError(f"local Whisper failed: {err.decode(errors='replace')[-200:]}")
+                model = mlx_whisper_model(self.model) if name == "mlx_whisper" else self.model
+                raise RuntimeError(
+                    f"local Whisper failed (model {model}; the first run downloads it, later runs are offline): "
+                    f"{err.decode(errors='replace')[-200:]}"
+                )
             out = Path(d) / "audio.txt"
-            return out.read_text(errors="replace").strip() if out.exists() else ""
+            return normalize_transcript(out.read_text(errors="replace").strip()) if out.exists() else ""
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -240,7 +286,11 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "fake":
         return FakeSTT(model)
     if vendor == "whisper":
-        return WhisperCLI(model)
+        return WhisperCLI(
+            model,
+            language=os.environ.get("SKYWAN_WHISPER_LANGUAGE") or getattr(config, "stt_language", "") or None,
+            initial_prompt=os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(config, "stt_prompt", "") or None,
+        )
     if vendor in {"openai", "groq", "openai-compatible", "glm", "zhipu", "bigmodel"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
     if vendor == "gemini":

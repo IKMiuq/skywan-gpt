@@ -430,6 +430,15 @@ final class FakeSink: PCMSink {
         #expect(fake.spoken == ["Открыл браузер."])
     }
 
+    @MainActor @Test func localLiveStopsItsSpeechWhenTheUserStartsTalking() throws {
+        let s = ClientSession(config: SessionConfig())
+        let fake = FakeSpeech()
+        s.speaker = fake
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "local:whisper"]))
+        s.handle(Envelope(type: EventType.liveActivity, ts: 1, data: ["who": "user", "active": true]))
+        #expect(fake.stops == 1)
+    }
+
     // MARK: Cloud voice, streamed
 
     /// A fetch that yields `chunks` one by one, waiting `gap` between them.

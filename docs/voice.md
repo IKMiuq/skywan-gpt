@@ -20,27 +20,64 @@ skywan run --voice --continuous [--provider glm:glm-5.4] [--wake "skywan"] [--en
 What happens to each utterance, in order:
 
 1. **Stop word** (`停`, `停下`, `等一下`, `暂停`, `stop`, `wait`, `hold on`, `cancel`, `never mind`...): the running task is cancelled, nothing is queued. Phrases that only start like one ("wait for the download to finish") are tasks.
-2. **Instant command** (`向下滚动`, `open Safari`, `next tab`, `press cmd+t`...; the same grammar as `instant.py`, Chinese included): runs at once without the model.
+2. **Instant command** (`向下滚动`, `open Safari`, `открой браузер`, `пауза`, `next tab`, `press cmd+t`...; the same grammar as `instant.py`, Chinese and Russian included): runs at once without the model.
 3. **Anything else**: a planner task (`brain.run`). Only one task runs at a time; further utterances are queued.
 
 **Barge-in.** The moment you start speaking while a task runs, the brain gets its soft interrupt (the same one typed input triggers: lines in flight are skipped, held keys are released; the kill switch is not used). When the utterance ends, the running task is cancelled and the new one starts; a stop word cancels with nothing queued; speech that is not addressed to the agent (no wake word) lets the task resume. `Esc` twice still stops everything.
 
 **Replies.** `say "..."` lines the model wrote are played through the local TTS after the task. Speaking cuts playback short; a blip that dies out within 150 ms after playback stopped is the speaker's own echo and is dropped, not transcribed into a task.
 
+**Russian quick commands.** `открой браузер` opens Safari directly (the built-in macOS browser) without a planner call; `открой калькулятор` opens Calculator, and similar aliases cover Notes, Terminal, System Settings, Mail, Calendar and Finder. `пауза` / `поставь видео на паузу` sends **Space** without a planner call. A bare `стоп`/`stop`/`pause` cancels a running Skywan task; when no Skywan task is running, it sends the same Space pause for media. This means the media pause stays fast while a video is playing, while a new addressed request still replaces a running task.
+
 ## Live in the macOS app: local Whisper + ChatGPT plan
 
 This is the always-on path for the windowed app when **ChatGPT plan** is the selected planner:
 
-1. Install the local Whisper command in the Skywan environment. `make app` installs `mlx-whisper` on Apple Silicon; in an existing environment run `.venv/bin/python -m pip install mlx-whisper==0.4.3` (or use `openai-whisper` / `whisper-cli`), and make sure `codex login` is signed in with ChatGPT.
+1. Install the local Whisper command in the Skywan environment. `make app` installs `mlx-whisper` on Apple Silicon through the `voice` extra; in an existing environment run `.venv/bin/python -m pip install mlx-whisper==0.4.3` (or use `openai-whisper` / `whisper-cli`), and make sure `codex login` is signed in with ChatGPT.
 2. In Settings → Models, turn on **Use my ChatGPT plan**. Skywan selects `local:whisper` for Live instead of Gemini Live, so neither `GEMINI_API_KEY` nor `OPENAI_API_KEY` is required.
 3. In Settings → Voice → **Live voice**, set the wake word. The default is `Мира`; matching is case-insensitive, and a comma-separated list adds alternatives. An empty field falls back to `Мира`.
 4. Open the popover and turn **Live** on. The microphone stays open. Audio is segmented by the energy VAD and transcribed on this Mac; only a final transcript containing the wake word is passed to the planner, with the wake word removed.
 
-For example, say **«Мира, открой браузер»**. Whisper runs locally, the word «Мира» is stripped, and the planner receives «открой браузер» through the normal task pipeline (safety gate, modes, confirmations, and on-screen replies). While a task runs, a new addressed request replaces it and «Мира, стоп» cancels it; unaddressed speech does not reach the planner. Replies use the voice chosen under Settings → Voice → Spoken replies (on-device by default).
+Defaults for the local Live/CLI path are `stt = "whisper:small"`, `stt_language = "ru"`, and a Russian brand prompt (`Orca, ChatGPT, DeepSeek, YouTube, браузер, заметка.`). The prompt is passed to local CLIs that accept it, and [the adapter](../src/skywan/audio/stt.py) also corrects common Cyrillic spellings of those names (`орка → Orca`, `ютуб → YouTube`, `дип сик → DeepSeek`). If `SKYWAN_WHISPER_CLI` is not set, Skywan first checks `PATH`, then the bin folder of the Python interpreter running the brain (`.venv/bin`). This is what makes a normal Finder launch of `Skywan.app` work without activating a venv or setting environment variables.
+
+Say **«Мира, открой браузер»** and Safari opens immediately without a planner call. Say **«Мира, пауза»** (or bare **«Мира, стоп»** while no Skywan task runs) to send Space and pause the playing video without a planner call. A longer request such as **«Мира, включи видео про …»** goes to the ChatGPT plan planner, which can use the screen to open and play it; a new addressed request replaces a running planner task, while speech without the wake word does not reach the planner. Replies use the voice chosen under Settings → Voice → Spoken replies (on-device by default), are not double-spoken while local Live is active, and stop as soon as the user starts speaking.
 
 Nothing is sent to Gemini Live on this path, and the local backend itself forwards neither mic audio nor screen frames to a realtime provider. As with typed tasks, the planner receives the newest screenshot and the request only when a task runs; with ChatGPT plan that goes through the user's own Codex sign-in. The first real Whisper run downloads its model once; later runs are offline.
 
 **Permissions.** In the app, allow **Microphone** for Live and **Screen Recording** so the planner can see the screen. Acting (typing, clicking, opening apps) also needs **Accessibility**, and global stop/takeover shortcuts need **Input Monitoring** where the app asks for them. A CLI/test process launched without Screen Recording will report `no frames captured`; that is a permission problem, not a speech-to-text problem.
+
+## Orca bridge
+
+An explicitly configured existing Orca agent can receive an instruction through the Orca CLI only (no MCP, no OpenSkydive, no clicks in the Orca window). Keep the real Orca running and pick a dedicated Codex/chat session:
+
+```bash
+/Applications/Orca.app/Contents/Resources/bin/orca status
+/Applications/Orca.app/Contents/Resources/bin/orca agent list --json
+```
+
+Copy the chosen agent's Orca session id into the trusted user config `~/.config/skywan/config.toml`:
+
+```toml
+orca_target = "orca_session_id:..."
+# Optional; "" means: find `orca` in PATH, then fall back to the Orca.app bundle.
+# orca_bin = "/Applications/Orca.app/Contents/Resources/bin/orca"
+```
+
+`agent list --json` prints the id as `result.agents[].orcaSessionId` (a UUID); prefix it with `orca_session_id:` in `orca_target`. Restart Skywan (or the standalone brain) after editing the config so the new value is loaded. Do not put the handle in the voice request or commit the config with private data; `orca_target` is only a local session id.
+
+`SKYWAN_ORCA_TARGET` and `SKYWAN_ORCA_BIN` are environment equivalents. A plain `orca` on `PATH` is preferred, with `/Applications/Orca.app/Contents/Resources/bin/orca` as the absolute fallback. The bridge refuses to send when `orca_target` is empty, when Orca is not running, or when the CLI rejects the target; it never chooses an agent by itself. The brain passes the target through the trusted config, not through the voice request.
+
+Then say **«Мира, попроси Orca создать заметку: <текст>»** or **«Мира, отправь в Orca: <текст>»** (English `ask Orca to …` / `send to Orca: …` also work; `Орка/Орку` are accepted). For an `orca_session_id:` target the bridge runs the documented `orca agent send --id <id> --text <text> --json`; for a terminal handle starting with `term_` it uses `orca orchestration send --to <handle> --type handoff --subject "Skywan voice request" --body <text> --json`. The agent receives the instruction and continues its own work; Skywan waits only for the acceptance reply, not for the note/file to be created. The UI and spoken voice show **«Orca: поручение отправлено (запрос …)»**, or a plain error (missing target / Orca not running / rejected).
+
+Dry-run validates the target and running Orca but sends nothing; Guide mode never sends. In the CLI, `--dry-run` likewise only validates and `--live` is required to actually send. There is no MCP server involved. Configure and verify manually with a dedicated Orca session before relying on the voice phrase; the automatic tests use a fake subprocess runner and a fake voice bridge.
+
+To check the configured handle and a running Orca without sending a message:
+
+```bash
+.venv/bin/python -c 'import asyncio; from skywan.config import load_config; from skywan.orca_bridge import send_instruction; print(asyncio.run(send_instruction("создать заметку: проверка", config=load_config(), dry_run=True)).message)'
+```
+
+It should print `Orca: dry-run — поручение не отправлено`; a missing target or closed Orca prints the corresponding error. After that, use a dedicated agent for the real phrase and confirm the note/file in that agent's workspace.
 
 ## API
 

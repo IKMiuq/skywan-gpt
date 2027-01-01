@@ -49,6 +49,14 @@ from skywan.server.session import HEADER
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("открой браузер", "open", dict(text="Safari")),
+        ("запусти калькулятор", "open", dict(text="Calculator")),
+        ("пауза", "press", dict(keys=("space",))),
+        ("поставь видео на паузу", "press", dict(keys=("space",))),
+        ("попроси Orca создать заметку: отпуск", "orca", dict(text="создать заметку: отпуск")),
+        ("отправь в Orca: сделай заметку", "orca", dict(text="сделай заметку")),
+        ("попроси Орку создать заметку про отпуск", "orca", dict(text="создать заметку про отпуск")),
+        ("попроси Orку создать заметку про отпуск", "orca", dict(text="создать заметку про отпуск")),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -117,6 +125,20 @@ def test_plan_lines_parse_and_pass_through_the_gate():
         instant.plan(click, 640, 400, (700, 20))
     # Scrolls land at the pointer when it is over the frame.
     assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
+
+
+def test_russian_browser_and_media_pause_plan_supported_commands():
+    browser = instant.match("открой браузер")
+    assert instant.plan(browser, 640, 400) == ['open "Safari"']
+    assert isinstance(parse_line('open "Safari"', width=640, height=400), Command)
+    pause = instant.match("поставь видео на паузу")
+    assert instant.plan(pause, 640, 400) == ["press space"]
+    assert isinstance(parse_line("press space", width=640, height=400), Command)
+    # An explicit "отправь в Orca" is a bridge instruction, never a GUI command.
+    orca = instant.match("отправь в Orca: сделай заметку")
+    assert orca.kind == "orca" and orca.text == "сделай заметку"
+    with pytest.raises(instant.InstantError, match="Orca bridge"):
+        instant.plan(orca, 640, 400)
 
 
 def test_open_is_a_gated_command():
@@ -373,3 +395,20 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_russian_browser_and_pause_use_the_instant_gate_with_a_fake_client(monkeypatch):
+    """The client is the fake executor: no real app, key or input event is touched."""
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            for text, line in (("открой браузер", 'open "Safari"'), ("пауза", "press space")):
+                await send(ws, "input.text.append", text=text)
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == line and c["mode"] == "dry-run"
+                await ack(ws, c)
+                await until(ws, "task.updated", title=text, state="done")
+                await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(run())
