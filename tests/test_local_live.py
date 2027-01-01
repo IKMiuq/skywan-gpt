@@ -77,9 +77,8 @@ def make_session(monkeypatch, tmp_path, stt, *, script='done "готово"\n', 
         monkeypatch.setenv("SKYWAN_FAKE_TTFT_MS", str(ttft_ms))
     seen = {}
 
-    def fake_stt(spec, config, *, initial_prompt=None):
+    def fake_stt(spec, config):
         seen["stt_spec"] = spec
-        seen["initial_prompt"] = initial_prompt
         return stt
 
     monkeypatch.setattr(local_live, "make_stt", fake_stt)
@@ -118,7 +117,6 @@ def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypa
         assert isinstance(backend, LocalLiveBackend)
         assert backend.wake == "Мира" and backend.name == "local:whisper"
         assert seen["stt_spec"] == "whisper:small"
-        assert "Мира" in seen["initial_prompt"] and "Orca" in seen["initial_prompt"]
 
         await feed(s)
         await until(lambda: s.tasks.list() and s.current is None and s.job is not None and s.job.done())
@@ -141,6 +139,132 @@ def test_voice_debug_is_opt_in(monkeypatch, capsys):
     monkeypatch.setenv("SKYWAN_DEBUG_VOICE", "1")
     local_live._debug("private phrase")
     assert "local live: private phrase" in capsys.readouterr().out
+
+
+def test_followup_echo_guard_does_not_swallow_a_plausible_answer():
+    assert local_live._echo_of("Какой текст?", "Какой текст?")
+    assert local_live._echo_of("Какой текст?", "какой текс")
+    assert not local_live._echo_of("Какой текст?", "какой-то текст")
+
+
+def test_local_live_takes_the_answer_to_its_question_without_wake_word(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, настрой отчёт", "Какой формат?", "подробный")
+        s, _ = make_session(monkeypatch, tmp_path, stt, script='say "Какой формат?"\n')
+        calls = spy_start(s)
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: len(calls) == 1 and s.current is None and s.job is not None and s.job.done())
+        await until(lambda: s.live.backend._pending is not None)
+        task = s.tasks.list()[0]
+        assert task.title == "настрой отчёт"
+        assert s.describe(task)["state"] == "done"
+        assert s.live.backend._speaking()
+
+        # Skywan's own question coming back through the microphone is not an answer.
+        await feed(s)
+        await until(lambda: s.live.backend.voice.counts["utterances"] >= 2)
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1 and s.live.backend._pending is not None
+
+        # Once the spoken question has finished, a normal answer is accepted.
+        s.live.backend._tts_until = 0.0
+        (tmp_path / "script.txt").write_text('done "набрал"\n', encoding="utf-8")
+        await feed(s)
+        await until(lambda: len(calls) == 2 and s.current is None and s.job is not None and s.job.done())
+        assert calls[1] == (
+            "настрой отчёт. Уточнение: ты спросил «Какой формат?», пользователь ответил: "
+            "«подробный». Выполни исходную задачу с этим уточнением."
+        )
+        assert s.tasks.list()[1].title == calls[1]
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_local_live_asks_for_text_and_types_the_answer_without_a_second_model_turn(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, введи текст", "привет")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        calls = spy_start(s)
+        typed = []
+
+        def start_instant(text, intent, *args, **kwargs):
+            typed.append((text, intent.kind, intent.text))
+            return {"task_id": 99, "title": text, "state": "active"}
+
+        s.start_instant = start_instant
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: s.live.backend._pending is not None)
+        assert calls == []
+        assert s.live.backend._pending["kind"] == "type"
+        assert s.live.backend._speaking()
+
+        s.live.backend._tts_until = 0.0
+        await feed(s)
+        await until(lambda: typed)
+        assert calls == []
+        assert typed == [("Ввести текст: привет", "type", "привет")]
+        assert s.live.backend._pending is None
+        assert s.live.backend._typed_tail == "привет"
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_local_live_types_everything_after_the_word_text_in_one_shot(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, введи текст.\nПривет, как дела?")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        calls = spy_start(s)
+        typed = []
+
+        def start_instant(text, intent, *args, **kwargs):
+            typed.append((text, intent.kind, intent.text))
+            return {"task_id": 99, "title": text, "state": "active"}
+
+        s.start_instant = start_instant
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: typed)
+        # Whisper's sentence newline is not a command separator: everything
+        # after the keyword is typed as one piece.
+        assert calls == ["введи текст. Привет, как дела"]
+        assert typed == [("введи текст. Привет, как дела", "type", "Привет, как дела")]
+        assert s.live.backend._pending is None
+        assert s.live.backend._typed_tail == "Привет, как дела"
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_local_live_removes_a_named_suffix_of_text_it_typed(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мира, введи текст привет мир", "Мира, удали текст мир")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        calls = []
+
+        def start_instant(text, intent, *args, **kwargs):
+            calls.append((text, intent.kind, intent.text, intent.count))
+            return {"task_id": 99, "title": text, "state": "active"}
+
+        s.start_instant = start_instant
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: len(calls) == 1)
+        assert calls[0][1:3] == ("type", "привет мир")
+        assert s.live.backend._typed_tail == "привет мир"
+
+        await feed(s)
+        await until(lambda: len(calls) == 2)
+        assert calls[1][1:] == ("backspace", "", 4)  # «мир» plus the separator
+        assert calls[1][0] == "Удалить текст: мир"
+        assert s.live.backend._typed_tail == "привет"
+        assert s.live.backend._pending is None
+        await s.live_stop()
+
+    asyncio.run(run())
 
 
 def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp_path):

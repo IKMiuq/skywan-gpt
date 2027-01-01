@@ -21,15 +21,20 @@ while a stop word cancels it.  Unaddressed speech lets the task resume.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import os
+import re
+import time
 from typing import AsyncIterator, Sequence
 
-from ..audio.continuous import STOP, ContinuousVoice, media_pause_word
+from .. import instant
+from ..audio.continuous import STOP, ContinuousVoice, media_pause_word, stop_word
 from ..audio.stt import make_stt
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, resample_pcm16
 
 RATE = 16000
+FOLLOW_UP_WINDOW_S = 45.0
 
 
 def _debug(message: str) -> None:
@@ -54,6 +59,55 @@ class _DebugSTT:
             raise
         _debug(f"stt {len(pcm) / 2 / rate:.2f}s at {rate}Hz -> {text!r}")
         return text
+
+
+def _question_said(said: Sequence[str]) -> str:
+    """The last spoken question, if the planner ended its turn by asking one."""
+    for line in reversed(said):
+        text = " ".join(line.split())
+        if "?" in text or "？" in text:
+            return text
+    return ""
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def _echo_of(question: str, heard: str) -> bool:
+    """Whether `heard` is Skywan's own spoken question coming back via the mic."""
+    q, h = _words(question), _words(heard)
+    if not q or not h:
+        return False
+    # Be strict: "какой-то текст" is a plausible answer to "Какой текст?",
+    # while the echo repeats the question (possibly with one recognition slip).
+    if q == h:
+        return True
+    return len(h) >= max(3, int(len(q) * 0.9)) and difflib.SequenceMatcher(None, q, h).ratio() >= 0.92
+
+
+def _follow_up_task(previous: str, question: str, answer: str) -> str:
+    """Carry the clarification into the planner: Session.start is one-shot."""
+    previous = " ".join(previous.split())
+    question = " ".join(question.split())
+    answer = " ".join(answer.split())
+    return (
+        f"{previous[:300]}. Уточнение: ты спросил «{question[:200]}», пользователь ответил: "
+        f"«{answer}». Выполни исходную задачу с этим уточнением."
+    )
+
+
+def _tts_seconds(text: str) -> float:
+    """Upper estimate of the on-device speech duration for `text`.
+
+    Calibrated against the Russian macOS voice at the app's default rate
+    (0.853 s for «Какой текст?», 3.49 s for a 46-character sentence). The
+    small margin covers synthesizer start-up, so the app is not interrupted
+    while it is still saying a question.
+    """
+    if not text.strip():
+        return 0.0
+    return min(30.0, 0.35 + 0.065 * len(text) + 0.035 * len(text.split()))
 
 
 class LocalLiveBackend:
@@ -84,6 +138,11 @@ class LocalLiveBackend:
         self._events: asyncio.Queue[LiveEvent | None] = asyncio.Queue()
         self._worker: asyncio.Task | None = None
         self._closed = False
+        self._turn_seq = 0
+        self._pending: dict[str, float | str] | None = None
+        self._typed_tail: str | None = None  # the last text Skywan typed here
+        self._tts_until = 0.0
+        self._started_in_tts = False
 
     # ------------------------------------------------------------ lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -92,15 +151,10 @@ class LocalLiveBackend:
         if self._worker is not None:
             return
         # This is intentionally not cfg.stt: normal push-to-talk may use a cloud
-        # recognizer, while local Live must work without any API key. Put the
-        # configured wake word in the prompt too: a custom word may otherwise be
-        # transcribed phonetically and never match.
-        prompt = os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(self.config, "stt_prompt", "") or ""
-        if self.wake and self.wake.casefold() not in prompt.casefold():
-            prompt = f"{self.wake}, {prompt}".strip(", ")
-        stt = make_stt(
-            getattr(self.config, "local_live_stt", "whisper:small"), self.config, initial_prompt=prompt or None
-        )
+        # recognizer, while local Live must work without any API key. Do not put
+        # the wake word in Whisper's prompt: on near-silence Whisper can echo its
+        # prompt back, which would look exactly like a wake-word command.
+        stt = make_stt(getattr(self.config, "local_live_stt", "whisper:small"), self.config)
         if os.environ.get("SKYWAN_DEBUG_VOICE") == "1":
             stt = _DebugSTT(stt)
         self.stt = stt
@@ -109,6 +163,7 @@ class LocalLiveBackend:
             self.stt,
             wake=self.wake,
             end_of_speech_s=max(0.8, self.silence_ms / 1000),
+            max_utterance_s=60.0,  # long dictation such as a paragraph to type
             on_speech_start=self._speech_started,
         )
         _debug(f"listening for wake word={self.wake!r} stt={self.stt.name}")
@@ -126,6 +181,17 @@ class LocalLiveBackend:
             await asyncio.gather(self._worker, return_exceptions=True)
             self._worker = None
         self._events.put_nowait(None)
+
+    # ------------------------------------------------------------- playback
+    def note_say(self, text: str) -> None:
+        """`Session.emit('say')` tells us what the app is about to voice."""
+        seconds = _tts_seconds(text)
+        if seconds:
+            self._tts_until = max(time.monotonic(), self._tts_until) + seconds
+            _debug(f"speech window {seconds:.2f}s for {text!r}")
+
+    def _speaking(self) -> bool:
+        return time.monotonic() < self._tts_until
 
     # ------------------------------------------------------------- transport
     async def send_audio(self, pcm: bytes, rate: int) -> None:
@@ -172,6 +238,11 @@ class LocalLiveBackend:
     def _speech_started(self) -> None:
         """Pause a running planner softly; only a real request replaces it."""
         _debug("speech started (VAD)")
+        self._started_in_tts = self._speaking()
+        if self._started_in_tts:
+            # Do not tell the client to stop speaking: this is its own voice
+            # arriving through the microphone, not the user interrupting.
+            return
         # Let the client stop its local TTS as soon as the user starts talking,
         # the same barge-in the realtime backends get from their VAD events.
         self._events.put_nowait(LiveEvent("activity", active=True))
@@ -192,7 +263,7 @@ class LocalLiveBackend:
             if brain is not None and brain.interrupted.is_set():
                 brain.interrupted.clear()
 
-    async def _submit(self, text: str) -> None:
+    async def _submit(self, text: str, *, base_task: str | None = None) -> None:
         """Run the text through the ordinary Session task path.
 
         A new final request replaces a running task; this is the barge-in end
@@ -200,6 +271,9 @@ class LocalLiveBackend:
         planner call, so those still skip the model.
         """
         s = self.session
+        self._turn_seq += 1
+        turn_seq = self._turn_seq
+        self._pending = None  # a new user turn supersedes an unanswered question
         if self._running():
             await s.stop()
         try:
@@ -215,6 +289,63 @@ class LocalLiveBackend:
         if brain is not None:
             # The planner waits for real silence after a soft interrupt.
             brain.user_idle = self._since_speech
+            job = s.job
+            if job is not None:
+                job.add_done_callback(
+                    lambda done, b=brain, seq=turn_seq, base=base_task or text: self._finished(done, b, seq, base)
+                )
+
+    def _finished(self, job: asyncio.Task, brain, seq: int, base_task: str) -> None:
+        """After a spoken question, allow one answer without the wake word."""
+        if seq != self._turn_seq or job.cancelled():
+            return
+        question = _question_said(brain.said)
+        if question:
+            self._pending = {
+                "kind": "question",
+                "question": question,
+                "base_task": base_task,
+                "expires": time.monotonic() + FOLLOW_UP_WINDOW_S,
+            }
+            _debug(f"waiting for an answer to {question!r}")
+
+    def _pending_follow_up(self) -> dict[str, float | str] | None:
+        pending = self._pending
+        if pending is None:
+            return None
+        if time.monotonic() >= float(pending["expires"]):
+            self._pending = None
+            return None
+        return pending
+
+    async def _submit_type(self, text: str) -> None:
+        """Type the answer directly; no second model turn can loop on it."""
+        s = self.session
+        self._turn_seq += 1
+        self._pending = None
+        self._typed_tail = text
+        if self._running():
+            await s.stop()
+        s.start_instant(f"Ввести текст: {text}", instant.Intent("type", text=text))
+
+    async def _delete_text(self, target: str) -> bool:
+        """Delete a suffix of the text Skywan just typed, character-exactly."""
+        typed = self._typed_tail
+        if not typed or not typed.casefold().endswith(target.casefold()):
+            return False
+        remove = len(target)
+        prefix = typed[:-len(target)]
+        if prefix and prefix[-1].isspace():
+            remove += 1  # do not leave a dangling separator before the cut
+            prefix = prefix[:-1]
+        s = self.session
+        self._turn_seq += 1
+        self._pending = None
+        if self._running():
+            await s.stop()
+        self._typed_tail = prefix or None
+        s.start_instant(f"Удалить текст: {target}", instant.Intent("backspace", count=remove))
+        return True
 
     async def _run_voice(self) -> None:
         assert self.voice is not None
@@ -224,24 +355,96 @@ class LocalLiveBackend:
                     f"utterance addressed={utterance.addressed} command={utterance.is_command!r} "
                     f"text={utterance.text!r}"
                 )
-                if self._closed or not utterance.addressed:
+                # Whisper puts a newline between sentences; voice commands are
+                # one line and everything after «текст» is literal body text.
+                text = " ".join(utterance.text.split())
+                if self._started_in_tts:
+                    _debug(f"ignored speech from the playback window: {text!r}")
+                    continue
+                if self._closed:
                     continue
                 if utterance.is_command == STOP:
-                    await self._events.put(LiveEvent("transcript_in", text=utterance.text, final=True))
+                    self._pending = None
+                    await self._events.put(LiveEvent("transcript_in", text=text, final=True))
                     if self._running():
                         await self._stop_current()
-                    elif media_pause_word(utterance.text):
+                    elif media_pause_word(text):
                         # No Skywan task is active: "stop" is the quick media
                         # pause (Space), never a planner call.
                         await self._submit("пауза")
                     continue
-                if not utterance.text:
+                if not text:
                     continue
+                pending = self._pending_follow_up()
+                if not utterance.addressed and pending is None:
+                    continue
+                if pending is not None and not utterance.addressed and stop_word(text):
+                    self._pending = None
+                    _debug("follow-up cancelled")
+                    continue
+                # An explicit wake-word instant command starts a new task; all
+                # other speech while a question is pending is its answer, with
+                # or without the wake word.
+                new_command = utterance.addressed and utterance.is_command is not None
+                if pending is not None and not new_command:
+                    if _echo_of(str(pending["question"]), text):
+                        _debug("ignored our own question echoed back by the microphone")
+                        continue
+                    self._pending = None
+                    await self._events.put(LiveEvent("transcript_in", text=text, final=True))
+                    try:
+                        if pending.get("kind") == "type":
+                            _debug(f"typing the answer {text!r}")
+                            await self._submit_type(text)
+                        else:
+                            follow_up = _follow_up_task(
+                                str(pending["base_task"]), str(pending["question"]), text
+                            )
+                            _debug(f"follow-up answer {text!r} -> {follow_up!r}")
+                            self._typed_tail = None
+                            await self._submit(follow_up, base_task=str(pending["base_task"]))
+                    except Exception as exc:
+                        message = f"Local voice could not start the task: {type(exc).__name__}: {str(exc)[:160]}"
+                        _debug(message)
+                        await self._events.put(LiveEvent("error", text=message))
+                        await self.session.emit("error", code="live", message=message)
+                    continue
+                if utterance.addressed:
+                    target = instant.delete_text_target(text)
+                    if target is not None:
+                        await self._events.put(LiveEvent("transcript_in", text=text, final=True))
+                        _debug(f"delete text suffix {target!r} from {self._typed_tail!r}")
+                        if not await self._delete_text(target):
+                            await self.session.emit(
+                                "say",
+                                text="Я могу удалить только текст в конце введённого мной. "
+                                "Скажите «очисти поле», чтобы удалить всё.",
+                            )
+                        continue
+                    if instant.asks_for_text(text):
+                        if self._running():
+                            await self._stop_current()
+                        self._turn_seq += 1
+                        self._pending = {
+                            "kind": "type",
+                            "question": "Какой текст?",
+                            "base_task": text,
+                            "expires": time.monotonic() + FOLLOW_UP_WINDOW_S,
+                        }
+                        await self._events.put(LiveEvent("transcript_in", text=text, final=True))
+                        _debug(f"asking which text to type after {text!r}")
+                        await self.session.emit("say", text="Какой текст?")
+                        continue
+                    intent = instant.match(text)
+                    if intent is not None and intent.kind == "type":
+                        self._typed_tail = intent.text
+                    else:
+                        self._typed_tail = None
                 # Show exactly what the planner receives: wake word removed.
-                await self._events.put(LiveEvent("transcript_in", text=utterance.text, final=True))
+                await self._events.put(LiveEvent("transcript_in", text=text, final=True))
                 try:
-                    _debug(f"submit {utterance.text!r}")
-                    await self._submit(utterance.text)
+                    _debug(f"submit {text!r}")
+                    await self._submit(text)
                 except Exception as exc:
                     message = f"Local voice could not start the task: {type(exc).__name__}: {str(exc)[:160]}"
                     _debug(message)

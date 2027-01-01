@@ -130,7 +130,7 @@ skywan run --voice --continuous --wake skywan --stt whisper:small \
   --provider glm:glm-5.4 --decider structured:glm:glm-5.4              # mic always on: wake word, acts while you talk, speech interrupts, idle exit
 ```
 
-In a continuous session instant commands ("scroll down", "打开 Safari", "открой браузер", "пауза") skip the model; everything else goes to the planner; "停 / stop / wait" cancels; `--idle-exit 120` ends the session after silence; Esc ×2 always stops. Local Whisper needs no key (`pip install 'skywan[voice]'`, or `mlx-whisper` on Apple Silicon); GLM's `glm-asr` needs a separate resource pack.
+In a continuous session instant commands ("scroll down", "打开 Safari", "открой браузер", "пауза", «введи текст привет» — everything after «текст» is typed literally) skip the model; everything else goes to the planner; "停 / stop / wait" cancels; `--idle-exit 120` ends the session after silence; Esc ×2 always stops. Local Whisper needs no key (`pip install 'skywan[voice]'`, or `mlx-whisper` on Apple Silicon); GLM's `glm-asr` needs a separate resource pack.
 
 In the macOS app, choose **Settings → Models → Use my ChatGPT plan**, then turn **Live** on. Live then uses local Whisper (`stt = "whisper:small"`, `stt_language = "ru"` by default; `make app` installs `mlx-whisper` on Apple Silicon) and the wake word from **Settings → Voice → Live voice** — `Мира` by default, case-insensitive and editable. Local Whisper also needs `ffmpeg` (`brew install ffmpeg`). Finder launches need no venv activation or environment variables: Skywan finds `mlx_whisper` beside its `.venv/bin/python` and looks in Homebrew's usual folders for `ffmpeg` automatically.
 

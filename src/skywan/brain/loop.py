@@ -168,6 +168,7 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._turn_verbs: set[str] = set()  # commands accepted during the current turn
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -299,6 +300,7 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        self._turn_verbs.add(cmd.verb)
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
@@ -896,6 +898,8 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
+            self._turn_verbs = set()
+            said_before = len(self.said)
             self._inspected = self._showed = False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
@@ -936,6 +940,15 @@ class Brain:
                 # the refusals as feedback.
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            # A reply with no action is an answer, not a plan to repeat. The
+            # planner uses say for questions and explanations; without this it
+            # can call the same say line on every turn until max_turns (seen in
+            # voice: "Какой текст?" asked in a loop forever).
+            new_say = self.said[said_before:]
+            if new_say and self._done_summary is None and self._turn_verbs <= {"say", "note"}:
+                result.status = "done"
+                result.summary = new_say[-1]
                 break
             if self._done_summary is not None:
                 summary = self._done_summary

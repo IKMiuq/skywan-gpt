@@ -323,7 +323,7 @@ class WhisperCLI:
             return normalize_transcript(out.read_text(errors="replace").strip())
 
 
-def make_stt(spec: str, config: Config, *, initial_prompt: str | None = None) -> STT:
+def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     if vendor == "fake":
         return FakeSTT(model)
@@ -331,11 +331,7 @@ def make_stt(spec: str, config: Config, *, initial_prompt: str | None = None) ->
         return WhisperCLI(
             model,
             language=os.environ.get("SKYWAN_WHISPER_LANGUAGE") or getattr(config, "stt_language", "") or None,
-            initial_prompt=(
-                initial_prompt
-                if initial_prompt is not None
-                else os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(config, "stt_prompt", "") or None
-            ),
+            initial_prompt=os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(config, "stt_prompt", "") or None,
         )
     if vendor in {"openai", "groq", "openai-compatible", "glm", "zhipu", "bigmodel"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)

@@ -50,9 +50,27 @@ from skywan.server.session import HEADER
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
         ("открой браузер", "open", dict(text="Safari")),
+        ("введи текст привет", "type", dict(text="привет")),
+        ("веди текст привет", "type", dict(text="привет")),
+        ("ввести текст: привет, как дела?", "type", dict(text="привет, как дела?")),
+        ("напечатай текст Привет, мир", "type", dict(text="Привет, мир")),
+        ("набери в поле текст привет", "type", dict(text="привет")),
         ("запусти калькулятор", "open", dict(text="Calculator")),
         ("пауза", "press", dict(keys=("space",))),
         ("поставь видео на паузу", "press", dict(keys=("space",))),
+        ("удали текст", "clear", dict()),
+        ("удали введенный текст", "clear", dict()),
+        ("очисти поле", "clear", dict()),
+        ("удали последнее слово", "press", dict(keys=("option", "backspace"))),
+        ("отправь текст", "press", dict(keys=("return",))),
+        ("отправить текст", "press", dict(keys=("return",))),
+        ("нажми на кнопку «Отправить»", "press", dict(keys=("return",))),
+        ("нажми кнопку отправить", "press", dict(keys=("return",))),
+        ("кликни мышкой на кнопку «Отправить»", "press", dict(keys=("return",))),
+        ("нажми на кнопку стрелочка рядом с корзиной", "press", dict(keys=("return",))),
+        ("нажми на кнопку стрелочку рядом с корзиной", "press", dict(keys=("return",))),
+        ("нажми на стрелку вверх", "press", dict(keys=("return",))),
+        ("кликни мышкой на кнопку стрелка рядом с мусоркой", "press", dict(keys=("return",))),
         ("попроси Orca создать заметку: отпуск", "orca", dict(text="создать заметку: отпуск")),
         ("отправь в Orca: сделай заметку", "orca", dict(text="сделай заметку")),
         ("попроси Орку создать заметку про отпуск", "orca", dict(text="создать заметку про отпуск")),
@@ -91,6 +109,43 @@ def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("введи текст", True),
+        ("ввести текст", True),
+        ("веди текст", True),
+        ("напечатай слово", True),
+        ("набери текст сюда", True),
+        ("введи мне текст, пожалуйста", True),
+        ("введи текст привет", False),
+        ("напечатай сообщение в поле поиска", False),
+        ("напиши текст", False),
+        ("открой текст", False),
+        ("type text", False),
+    ],
+)
+def test_only_an_incomplete_type_request_asks_for_its_text(text, expected):
+    assert instant.asks_for_text(text) is expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("удали текст мир", "мир"),
+        ("удали слово мир", "мир"),
+        ("удали только текст «мир»", "мир"),
+        ("удали текст привет мир", "привет мир"),
+        ("удали текст", None),
+        ("удали введенный текст", None),
+        ("удали последнее слово", None),
+        ("очисти поле", None),
+    ],
+)
+def test_delete_text_target_is_only_the_named_suffix(text, expected):
+    assert instant.delete_text_target(text) == expected
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)
@@ -125,6 +180,18 @@ def test_plan_lines_parse_and_pass_through_the_gate():
         instant.plan(click, 640, 400, (700, 20))
     # Scrolls land at the pointer when it is over the frame.
     assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
+
+
+def test_clear_text_selects_all_then_deletes():
+    lines = instant.plan(instant.match("удали введенный текст"), 640, 400)
+    assert lines == ["press cmd+a", "press backspace"]
+    assert all(isinstance(parse_line(line, width=640, height=400), Command) for line in lines)
+
+
+def test_backspace_intent_plans_exact_character_deletions():
+    lines = instant.plan(instant.Intent("backspace", count=4), 640, 400)
+    assert lines == ["press backspace"] * 4
+    assert all(isinstance(parse_line(line, width=640, height=400), Command) for line in lines)
 
 
 def test_russian_browser_and_media_pause_plan_supported_commands():

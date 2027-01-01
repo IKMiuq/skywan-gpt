@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import uuid
@@ -117,6 +118,15 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        # Local Live speaks through the app's own speech engine. Remember its
+        # playback window so the backend can ignore the microphone hearing that
+        # voice; without this the app cuts its own question off and treats the
+        # echo as the user's answer.
+        if kind == "say" and self.live is not None:
+            backend = getattr(self.live, "backend", None)
+            note = getattr(backend, "note_say", None)
+            if note is not None:
+                note(str(data.get("text", "")))
         # One frame at a time: the reply preview is sent from its own task while
         # the task flow sends commands, and concurrent ws.send() calls corrupt the stream.
         async with self._send_lock:
@@ -432,7 +442,11 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=(
+                (lambda message: print(f"planner: {message}", flush=True))
+                if os.environ.get("SKYWAN_DEBUG_VOICE") == "1"
+                else (lambda _: None)
+            ),
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,

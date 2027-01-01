@@ -9,6 +9,9 @@
     type <text>                -> type "<text>"
     пауза / поставь видео на паузу -> press space (no model)
     открой браузер             -> open "Safari" (the built-in browser on macOS)
+    введи текст <text>         -> type "<text>" (everything after «текст»)
+    удали текст / очисти поле  -> press cmd+a, press delete
+    отправь текст / нажми кнопку отправить -> press return
     попроси Orca … / отправь в Orca: … -> the configured Orca bridge
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
@@ -70,6 +73,50 @@ _RU_PAUSE = re.compile(
     re.I,
 )
 _EN_PAUSE_VIDEO = re.compile(r"^(?:pause|pause the video|pause video)$", re.I)
+_RU_TYPE_REQUEST = re.compile(
+    r"^(?:введи|ввести|веди|вести|напечатай|напечатать|набери|набрать)"
+    r"(?:\s+(?:мне|пожалуйста))?"
+    r"(?:\s+(?:какой-нибудь|какой-то|любой))?"
+    r"\s+(?:текст|слово|сообщение|что-нибудь|что-то)"
+    r"(?:\s+(?:сюда|здесь|тут))?"
+    r"(?:\s*,?\s*пожалуйста)?$",
+    re.I,
+)
+_RU_TYPE_VERB = re.compile(r"^(?:введи|ввести|веди|вести|напечатай|напечатать|набери|набрать)\b", re.I)
+_RU_TEXT_KEYWORD = re.compile(r"(?<!\w)текст(?!\w)", re.I)
+_RU_CLEAR = re.compile(
+    r"^(?:удали|удалить|сотри|стереть|очисти|очистить|убери|убрать)\s+"
+    r"(?:(?:весь|всю|все|всё|введ[её]нный|введенную|набранный|набранное|написанный|написанное)\s+)?"
+    r"(?:текст|поле|ввод)(?:\s+(?:целиком|полностью))?$",
+    re.I,
+)
+_RU_DELETE_WORD = re.compile(
+    r"^(?:удали|удалить|сотри|стереть|убери|убрать)\s+(?:последнее\s+)?слово$", re.I
+)
+_RU_SEND = re.compile(
+    r"^(?:отправь|отправить|пошли|послать|отошли|отослать)(?:\s+(?:текст|сообщение|это|его|е[её]))?$",
+    re.I,
+)
+_RU_SEND_BUTTON = re.compile(
+    r"^(?:нажми|нажать|кликни|кликнуть|щелкни|щёлкни|щёлкнуть|щелкнуть)\s+"
+    r"(?:(?:мышкой|мышью|курсором)\s+)?"
+    r"(?:(?:на|по)\s+)?(?:(?:кнопку|кнопка)\s+)?"
+    r"(?:отправить|отправка|send|[«\"'“]отправить[»\"'”])$",
+    re.I,
+)
+_RU_SEND_ARROW = re.compile(
+    r"^(?:нажми|нажать|кликни|кликнуть|щелкни|щёлкни|щёлкнуть|щелкнуть)\s+"
+    r"(?:(?:мышкой|мышью|курсором)\s+)?"
+    r"(?:(?:на|по)\s+)?(?:(?:кнопку|кнопка)\s+)?"
+    r"(?:стрелочк[а-яё]*|стрелк[а-яё]*)"
+    r"(?:\s+(?:вверх|рядом\s+с\s+(?:корзиной|мусоркой)))?$",
+    re.I,
+)
+_RU_DELETE_TARGET = re.compile(
+    r"^(?:удали|удалить|сотри|стереть|убери|убрать)\s+"
+    r"(?:(?:только|часть|фрагмент|кусок)\s+)?(?:текст|слово)\b\s*[:,—–-]?\s*(.+)$",
+    re.I,
+)
 _RU_OPEN = re.compile(r"^(?:открой|открыть|запусти|запустить)\s+(.+)$", re.I)
 _RU_APP_ALIASES = {
     "браузер": "Safari",
@@ -129,7 +176,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | orca
+    kind: str  # open | scroll | press | click | type | repeat | orca | clear | backspace
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -164,6 +211,29 @@ _SEPARATORS_FOR_ORCA = " \t\r\n,，。.!！?？:：;；、\"'“”‘’()（�
 def _match_ru(s: str) -> Intent | None:
     if _RU_PAUSE.match(s) or _EN_PAUSE_VIDEO.match(s):
         return Intent("press", keys=("space",))
+    if _RU_CLEAR.match(s):
+        return Intent("clear")
+    if _RU_DELETE_WORD.match(s):
+        return Intent("press", keys=("option", "backspace"))
+    if _RU_SEND.match(s) or _RU_SEND_BUTTON.match(s) or _RU_SEND_ARROW.match(s):
+        # Return is the send shortcut in the focused chat/input field; this is
+        # far more reliable than guessing the Send button's coordinates.
+        return Intent("press", keys=("return",))
+    # Explicit one-shot typing: everything after the word «текст» is literal.
+    # "Мира, введи текст привет" -> type "привет" (no planner, no follow-up).
+    verb = _RU_TYPE_VERB.match(s)
+    if verb is not None:
+        keyword = _RU_TEXT_KEYWORD.search(s, verb.end())
+        if keyword is not None:
+            body = s[keyword.end():].lstrip(" \t\r\n,.;:—–-").strip()
+            if (
+                body
+                and "\n" not in body
+                and "\r" not in body
+                and len(body) <= MAX_TYPE_CHARS
+                and body.isprintable()
+            ):
+                return Intent("type", text=body)
     m = _RU_OPEN.match(s)
     if m:
         name = re.sub(r"\s+(?:приложение|апп|app)$", "", m.group(1).strip(), flags=re.I).strip()
@@ -171,6 +241,37 @@ def _match_ru(s: str) -> Intent | None:
         if app:
             return Intent("open", text=app)
     return None
+
+
+def asks_for_text(text: str) -> bool:
+    """Whether this is a request to type something, with the text still missing.
+
+    «введи текст» asks. A request with content after the word «текст» is an
+    ordinary instant type command (everything after the keyword is literal).
+    """
+    if not isinstance(text, str):
+        return False
+    return _RU_TYPE_REQUEST.match(_clean(text)) is not None
+
+
+def delete_text_target(text: str) -> str | None:
+    """The text named after «удали текст …», or None for other deletion forms.
+
+    Voice output has no reliable mouse target. Local Live uses this only for a
+    suffix of text it just typed into the focused field, where Backspace is
+    exact; «удали текст» without a target remains the clear-field command.
+    """
+    if not isinstance(text, str):
+        return None
+    match = _RU_DELETE_TARGET.match(_clean(text))
+    if match is None:
+        return None
+    target = match.group(1).strip()
+    if len(target) >= 2 and target[0] in "«\"“'" and target[-1] in "»\"”'":
+        target = target[1:-1].strip()
+    if not target or len(target) > MAX_TYPE_CHARS:
+        return None
+    return target
 
 
 def _quoted(s: str) -> str | None:
@@ -395,6 +496,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
+    if k == "clear":
+        # Backspace is the same key as Quartz's "delete", but names character
+        # deletion rather than file deletion for the safety heuristic.
+        return ["press cmd+a", "press backspace"]
+    if k == "backspace":
+        return ["press backspace"] * max(1, min(int(intent.count), MAX_TYPE_CHARS))
     if k == "open":
         return ["open " + quote(intent.text)]
     if k == "orca":
