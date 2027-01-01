@@ -98,6 +98,14 @@ import Testing
         #expect(near.executable == "/src/skywan/.venv/bin/python")
     }
 
+    @Test func chatGPTPlanGetsTheLocalVerifier() throws {
+        let cmd = try BrainLaunch.command(
+            install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app,
+            uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: "chatgpt:default",
+            exists: { $0 == "/x/.venv/bin/python" })
+        #expect(Array(cmd.arguments.suffix(2)) == ["--decider", "local"])
+    }
+
     @Test func fallsBackToUvThenExplains() throws {
         let uv = try command(nil, files: ["/src/skywan/pyproject.toml", "/opt/homebrew/bin/uv"])
         #expect(uv.executable == "/opt/homebrew/bin/uv")

@@ -175,7 +175,12 @@ public enum BrainLaunch {
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String,
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "skywan.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        var serve = ["-m", "skywan.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        if providerSpec.split(separator: ":").first?.lowercased() == "chatgpt" {
+            // ChatGPT plan must not need an OpenAI API key for verification.
+            // The local decider is the same offline fallback the CLI uses.
+            serve += ["--decider", "local"]
+        }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }

@@ -120,7 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     /// Deep links, for hosts and scripts: skywan://composer opens the top-of-screen
     /// bar, skywan://close hides it, skywan://popover toggles the dialog,
-    /// skywan://stop stops the task, skywan://ask?text=... starts one.
+    /// skywan://stop stops the task, skywan://ask?text=... starts one,
+    /// skywan://live?on=1 turns the local microphone on, skywan://settings
+    /// and skywan://history open their windows.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             let target = (url.host ?? url.pathComponents.dropFirst().first ?? "").lowercased()
@@ -128,6 +130,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             case "composer", "bar": composer.show()
             case "close": composer.hide(); popover.performClose(nil)
             case "popover", "dialog": togglePopover()
+            case "live":
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                switch q?.first(where: { $0.name == "on" })?.value?.lowercased() {
+                case "1", "true", "on": state.setLive(true)
+                case "0", "false", "off": state.setLive(false)
+                default: state.setLive(!state.live)
+                }
+            case "settings": show("settings")
+            case "history": show("history")
             case "stop": state.stop()
             case "permissions", "allow":
                 // Ask for Screen Recording (the system prompt) and open the pane.
