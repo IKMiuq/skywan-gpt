@@ -17,6 +17,7 @@ import io
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import wave
@@ -133,6 +134,47 @@ class FakeSTT:
         return " ".join(words[:n])
 
 
+# mlx_whisper takes a Hugging Face repo or a local model path, not the short
+# size names that openai-whisper accepts. Map the common names to public MLX
+# repos so `whisper:small` works with either local Whisper CLI.
+_MLX_WHISPER_REPOS = {
+    "tiny": "mlx-community/whisper-tiny-mlx",
+    "base": "mlx-community/whisper-base-mlx",
+    "small": "mlx-community/whisper-small-mlx",
+    "medium": "mlx-community/whisper-medium-mlx",
+    "large-v3": "mlx-community/whisper-large-v3-mlx",
+    "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
+    "turbo": "mlx-community/whisper-large-v3-turbo",
+}
+
+
+def mlx_whisper_model(model: str) -> str:
+    """The --model argument for mlx_whisper: short size name or explicit repo/path."""
+    return _MLX_WHISPER_REPOS.get(model, model)
+
+
+def local_whisper_cli() -> str:
+    """A local Whisper binary on PATH, or one installed beside this Python.
+
+    Skywan.app starts its brain with ``.venv/bin/python`` without activating
+    the environment, so PATH does not necessarily contain that venv's
+    ``mlx_whisper``/``whisper``.  Looking beside the interpreter makes local
+    Whisper work both from an activated shell and from the app."""
+    candidates = ("whisper", "mlx_whisper", "whisper-cli")
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+    # A virtualenv's python is usually a symlink into the base install, so
+    # prefer the directory it was invoked from before its resolved target.
+    for directory in (Path(sys.executable).parent, Path(sys.executable).resolve().parent):
+        for name in candidates:
+            exe = directory / name
+            if exe.is_file() and os.access(exe, os.X_OK):
+                return str(exe)
+    return ""
+
+
 class WhisperCLI:
     """Local Whisper through its command line: openai-whisper's `whisper`
     (default when installed), `mlx_whisper` (Apple Silicon) or `whisper-cli`.
@@ -141,8 +183,7 @@ class WhisperCLI:
 
     def __init__(self, model: str, cli: str | None = None, language: str | None = None, timeout_s: float = 90):
         self.model = model or "small"
-        self.cli = cli or os.environ.get("SKYWAN_WHISPER_CLI") or next(
-            (c for c in ("whisper", "mlx_whisper", "whisper-cli") if shutil.which(c)), "")
+        self.cli = cli or os.environ.get("SKYWAN_WHISPER_CLI") or local_whisper_cli()
         self.language = language or os.environ.get("SKYWAN_WHISPER_LANGUAGE") or None
         self.timeout_s = timeout_s
         self.name = f"whisper:{self.model}"
@@ -162,7 +203,8 @@ class WhisperCLI:
                 if self.language:
                     cmd += ["-l", self.language]
             elif name == "mlx_whisper":  # dash-style flags
-                cmd = [self.cli, str(wav), "--model", self.model, "--output-dir", d, "--output-format", "txt", "--verbose", "False"]
+                cmd = [self.cli, str(wav), "--model", mlx_whisper_model(self.model), "--output-dir", d,
+                       "--output-format", "txt", "--verbose", "False"]
                 if self.language:
                     cmd += ["--language", self.language]
                 if self.language in ("zh", "Chinese", "yue"):

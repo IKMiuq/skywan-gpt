@@ -4,7 +4,8 @@ import wave
 
 import pytest
 
-from skywan.audio.stt import WhisperCLI, make_stt, pcm_to_wav
+from skywan.audio import stt as stt_module
+from skywan.audio.stt import WhisperCLI, make_stt, mlx_whisper_model, pcm_to_wav
 from skywan.config import Config
 
 
@@ -14,11 +15,56 @@ def test_make_stt_whisper_spec(monkeypatch):
     assert isinstance(stt, WhisperCLI) and stt.model == "small" and stt.name == "whisper:small"
 
 
-def test_missing_cli_is_a_clear_error(monkeypatch):
+def test_missing_cli_is_a_clear_error(monkeypatch, tmp_path):
     monkeypatch.delenv("SKYWAN_WHISPER_CLI", raising=False)
     monkeypatch.setattr(shutil, "which", lambda _: None)
+    monkeypatch.setattr(stt_module.sys, "executable", str(tmp_path / "bin" / "python"))
     with pytest.raises(RuntimeError, match="no local Whisper"):
         WhisperCLI("small")
+
+
+def test_whisper_cli_is_found_beside_the_venv_python(monkeypatch, tmp_path):
+    """The app starts .venv/bin/python without activating it: its bin is not on PATH."""
+    bindir = tmp_path / "venv" / "bin"
+    bindir.mkdir(parents=True)
+    exe = bindir / "mlx_whisper"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.delenv("SKYWAN_WHISPER_CLI", raising=False)
+    monkeypatch.setattr(stt_module.sys, "executable", str(bindir / "python"))
+    monkeypatch.setattr(stt_module.shutil, "which", lambda _name: None)
+    assert stt_module.local_whisper_cli() == str(exe)
+    assert WhisperCLI("small").cli == str(exe)
+
+
+def test_mlx_whisper_maps_short_model_names():
+    assert mlx_whisper_model("small") == "mlx-community/whisper-small-mlx"
+    assert mlx_whisper_model("large-v3-turbo") == "mlx-community/whisper-large-v3-turbo"
+    # Explicit repos and local paths pass through unchanged.
+    assert mlx_whisper_model("org/custom-whisper") == "org/custom-whisper"
+    assert mlx_whisper_model("/models/whisper") == "/models/whisper"
+
+
+def test_whisper_cli_passes_mlx_repo_not_short_alias(monkeypatch):
+    import asyncio
+
+    seen = {}
+
+    class Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def fake_exec(*cmd, **kwargs):
+        seen["cmd"] = cmd
+        return Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    stt = WhisperCLI("small", cli="/tmp/mlx_whisper")
+    assert asyncio.run(stt.transcribe(b"\0\0" * 160, 16000)) == ""
+    cmd = list(seen["cmd"])
+    assert cmd[cmd.index("--model") + 1] == "mlx-community/whisper-small-mlx"
 
 
 @pytest.mark.skipif(not shutil.which("whisper"), reason="openai-whisper CLI not installed")
