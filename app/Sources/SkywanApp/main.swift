@@ -270,12 +270,15 @@ enum StatusIcon {
             NSColor.black.setStroke()
             p.stroke()
             if running {
-                NSColor(srgbRed: 0.353, green: 0.361, blue: 0.941, alpha: 1).setFill()  // Theme.Palette.Accent.indigo
+                NSColor.black.setFill()
                 NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
             }
             return true
         }
-        img.isTemplate = !running
+        // Always a template: the menu bar tints it for light/dark appearance.
+        // A non-template black icon vanishes on the dark menu bar as soon as
+        // the brain connects (running == true).
+        img.isTemplate = true
         return img
     }
 }
