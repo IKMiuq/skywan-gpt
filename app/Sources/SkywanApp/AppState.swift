@@ -550,6 +550,7 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
+        guard microphoneAllowed(then: { [weak self] in self?.setLive(true) }) else { return }
         if listening { stopListening() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
@@ -582,12 +583,7 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Skywan at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        // Never start the audio engine without the microphone permission: every
-        // start asks TCC again, which showed the system prompt on each ⌃Space.
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            brainNote = "Allow the microphone in System Settings > Privacy & Security to talk to Skywan."
-            return
-        }
+        guard microphoneAllowed(then: { [weak self] in self?.startListening() }) else { return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
@@ -611,6 +607,33 @@ final class AppState: ObservableObject {
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    /// Ask for Microphone at the moment voice is first used. An old TCC entry
+    /// belongs to the previous binary: after a rebuild it must be accepted
+    /// again, and starting AVAudioEngine without it would otherwise look like
+    /// a Live session that never hears anything.
+    private func microphoneAllowed(then resume: @escaping () -> Void) -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                DispatchQueue.main.async { [weak self] in
+                    if granted { resume() } else { self?.microphoneDenied() }
+                }
+            }
+            return false
+        default:
+            microphoneDenied()
+            return false
+        }
+    }
+
+    private func microphoneDenied() {
+        let message = "Allow Microphone for Skywan in System Settings → Privacy & Security → Microphone, then try again."
+        brainNote = message
+        overlay.model.showError("Microphone permission needed")
     }
 
     // MARK: - Reply on screen
