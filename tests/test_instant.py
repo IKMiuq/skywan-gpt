@@ -69,6 +69,8 @@ from skywan.server.session import HEADER
         ("кликни мышкой на кнопку «Отправить»", "press", dict(keys=("return",))),
         ("нажми на кнопку стрелочка рядом с корзиной", "press", dict(keys=("return",))),
         ("нажми на кнопку стрелочку рядом с корзиной", "press", dict(keys=("return",))),
+        ("отправь сообщение по стрелочке рядом с корзиной", "press", dict(keys=("return",))),
+        ("нажми на кнопку со стрелочкой рядом с корзиной", "press", dict(keys=("return",))),
         ("нажми на стрелку вверх", "press", dict(keys=("return",))),
         ("кликни мышкой на кнопку стрелка рядом с мусоркой", "press", dict(keys=("return",))),
         ("попроси Orca создать заметку: отпуск", "orca", dict(text="создать заметку: отпуск")),
@@ -154,12 +156,27 @@ def test_delete_text_target_is_only_the_named_suffix(text, expected):
         ("поставь курсор в поле ввода", (True, None)),
         ("сфокусируйся на поле ввода", (True, None)),
         ("фокус на поле ввода", (True, None)),
+        ("поставь курсор, в поле для ввода с надписью «Видите ответ»", (True, None)),
+        ("поставь курсор, в поле для водотекста в DeepSeek, в поле введите ответ", (True, "DeepSeek Harness")),
+        ("приложение открыто. Поставь курсор вода в поле для вода с надписью «Видите ответ»", (True, None)),
         ("введи текст привет", (False, None)),
         ("открой поле ввода", (False, None)),
     ],
 )
 def test_focus_input_prefers_the_named_application(text, expected):
     assert instant.focus_input_command(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("поставь курсор, в поле для ввода с надписью «Видите ответ»", "Видите ответ"),
+        ("поставь курсор в поле для водотекста в DeepSeek, в поле введите ответ", "ответ"),
+        ("поставь курсор в поле для ввода", None),
+    ],
+)
+def test_focus_input_extracts_the_named_field_hint(text, expected):
+    assert instant.focus_input_hint(text) == expected
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():

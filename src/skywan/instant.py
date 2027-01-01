@@ -112,18 +112,26 @@ _RU_SEND_ARROW = re.compile(
     r"(?:\s+(?:вверх|рядом\s+с\s+(?:корзиной|мусоркой)))?$",
     re.I,
 )
+_RU_ARROW_NEAR_TRASH = re.compile(
+    r"\b(?:стрелочк|стрелк)\w*\b[^.!?]{0,30}\bрядом\s+с\s+(?:корзиной|мусоркой)\b", re.I
+)
+_RU_SEND_ACTION = re.compile(
+    r"\b(?:нажми|нажать|нажмите|кликни|кликнуть|щёлкни|щелкни|отправь|отправить|пошли|послать|отошли|отослать)\b",
+    re.I,
+)
 _RU_DELETE_TARGET = re.compile(
     r"^(?:удали|удалить|сотри|стереть|убери|убрать)\s+"
     r"(?:(?:только|часть|фрагмент|кусок)\s+)?(?:текст|слово)\b\s*[:,—–-]?\s*(.+)$",
     re.I,
 )
-_RU_FOCUS_INPUT = re.compile(
-    r"^(?:(?:поставь|поставить|переведи|перевести)\s+курсор|"
-    r"(?:сфокусируйся|сфокусироваться|фокус)\s*(?:на)?)\s+"
-    r"(?:(?:в|во)\s+)?поле(?:\s+для)?\s+(?:ввод[аеу]?|вода)"
-    r"(?:\s+(?:в|во)\s+(?:приложении|окне|программе)\s+(?P<app>.+))?$",
+_RU_FOCUS_SIGNAL = re.compile(
+    r"(?:(?:поставь|поставить|переведи|перевести)\s+курсор\b|"
+    r"(?:сфокусируйся|сфокусироваться|фокус)\b)",
     re.I,
 )
+_RU_FOCUS_FIELD = re.compile(r"\bпол[ея]\b[^.!?]{0,80}?(?:ввод|вод|введ)\w*", re.I)
+_RU_FOCUS_APP = re.compile(r"\bв\s+(?:приложении|окне|программе)\s+([^,.;!?]+)", re.I)
+_RU_FOCUS_DEEPSEEK = re.compile(r"\bDeepSeek(?:\s+Harness)?\b", re.I)
 _RU_OPEN = re.compile(r"^(?:открой|открыть|запусти|запустить)\s+(.+)$", re.I)
 _RU_APP_ALIASES = {
     "браузер": "Safari",
@@ -218,6 +226,8 @@ _SEPARATORS_FOR_ORCA = " \t\r\n,，。.!！?？:：;；、\"'“”‘’()（�
 def _match_ru(s: str) -> Intent | None:
     if _RU_PAUSE.match(s) or _EN_PAUSE_VIDEO.match(s):
         return Intent("press", keys=("space",))
+    if _RU_ARROW_NEAR_TRASH.search(s) and _RU_SEND_ACTION.search(s):
+        return Intent("press", keys=("return",))
     if _RU_CLEAR.match(s):
         return Intent("clear")
     if _RU_DELETE_WORD.match(s):
@@ -289,10 +299,31 @@ def focus_input_command(text: str) -> tuple[bool, str | None]:
     """
     if not isinstance(text, str):
         return False, None
-    match = _RU_FOCUS_INPUT.match(_clean(text))
-    if match is None:
+    s = _clean(text)
+    if not _RU_FOCUS_SIGNAL.search(s) or not _RU_FOCUS_FIELD.search(s):
         return False, None
-    return True, (match.group("app") or "").strip() or None
+    app_match = _RU_FOCUS_APP.search(s)
+    if app_match is not None:
+        return True, app_match.group(1).strip(" «»\"'") or None
+    if _RU_FOCUS_DEEPSEEK.search(s) is not None:
+        return True, "DeepSeek Harness"
+    return True, None
+
+
+def focus_input_hint(text: str) -> str | None:
+    """A field label/placeholder spoken with the focus command, when present."""
+    if not isinstance(text, str):
+        return None
+    s = _clean(text)
+    match = re.search(
+        r"(?:с\s+(?:надписью|подсказкой|текстом))\s*[«\"“']?([^»\"”',.;!?]+)", s, re.I
+    )
+    if match is not None:
+        return match.group(1).strip() or None
+    match = re.search(r"\bполе\s+введите\s+([^,.;!?]+)", s, re.I)
+    if match is not None:
+        return match.group(1).strip() or None
+    return None
 
 
 def _quoted(s: str) -> str | None:

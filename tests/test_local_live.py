@@ -115,7 +115,7 @@ def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypa
         await s.live_start("local:whisper")
         backend = s.live.backend
         assert isinstance(backend, LocalLiveBackend)
-        assert backend.wake == "Мира" and backend.name == "local:whisper"
+        assert backend.wake == "Мира, Мера" and backend.name == "local:whisper"
         assert seen["stt_spec"] == "whisper:small"
 
         await feed(s)
@@ -239,6 +239,26 @@ def test_local_live_types_everything_after_the_word_text_in_one_shot(monkeypatch
     asyncio.run(run())
 
 
+def test_default_wake_word_also_accepts_the_whisper_spelling_mera(monkeypatch, tmp_path):
+    async def run():
+        stt = ScriptedSTT("Мера, введи текст привет")
+        s, _ = make_session(monkeypatch, tmp_path, stt)
+        typed = []
+
+        def start_instant(text, intent, *args, **kwargs):
+            typed.append((intent.kind, intent.text))
+            return {"task_id": 99, "title": text, "state": "active"}
+
+        s.start_instant = start_instant
+        await s.live_start("local:whisper")
+        await feed(s)
+        await until(lambda: typed)
+        assert typed == [("type", "привет")]
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
 def test_local_live_removes_a_named_suffix_of_text_it_typed(monkeypatch, tmp_path):
     async def run():
         stt = ScriptedSTT("Мира, введи текст привет мир", "Мира, удали текст мир")
@@ -272,9 +292,14 @@ def test_local_live_focuses_the_named_input_field_without_the_planner(monkeypatc
         stt = ScriptedSTT("Мира, поставь курсор в поле для вода в приложении DeepSeek Harness")
         s, _ = make_session(monkeypatch, tmp_path, stt)
         seen = []
+        queries = 0
 
         async def ax_query(app=None):
+            nonlocal queries
+            queries += 1
             seen.append(("query", app))
+            if queries == 1:
+                return []  # Electron builds the AX tree shortly after it is enabled
             return [
                 {"role": "AXButton", "label": "Send", "x": 0, "y": 0, "w": 10, "h": 10},
                 {"role": "AXTextField", "placeholder": "Search", "x": 0, "y": 0, "w": 100, "h": 20},
@@ -287,11 +312,13 @@ def test_local_live_focuses_the_named_input_field_without_the_planner(monkeypatc
 
         s.ax_query = ax_query
         s.live_act = live_act
+        monkeypatch.setattr(local_live, "enable_manual_accessibility", lambda _app: {"pid": 1})
+        monkeypatch.setattr(local_live, "activate_app", lambda _app: {"activated": True})
         calls = spy_start(s)
         await s.live_start("local:whisper")
         await feed(s)
         await until(lambda: any(kind == "act" for kind, _ in seen))
-        assert seen == [("query", "DeepSeek Harness"), ("act", ["click 300 540"])]
+        assert seen == [("query", "DeepSeek Harness"), ("query", "DeepSeek Harness"), ("act", ["click 300 540"])]
         assert calls == []
         assert s.live.backend._pending is None
         await s.live_stop()

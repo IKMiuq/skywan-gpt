@@ -859,6 +859,26 @@ class Session:
                 )
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
+            case "ax":
+                # Owner-only diagnostic used by the local voice input focus.
+                return await self.ax_query(args.get("app"))
+            case "ax_trust":
+                try:
+                    import ApplicationServices
+
+                    return {"trusted": bool(ApplicationServices.AXIsProcessTrusted())}
+                except Exception as exc:
+                    return {"error": f"{type(exc).__name__}: {exc}"[:200]}
+            case "ax_enable":
+                from ..ax_access import enable_manual_accessibility
+
+                return enable_manual_accessibility(args.get("app"))
+            case "focus_input":
+                backend = getattr(self.live, "backend", None)
+                focus = getattr(backend, "_focus_input", None)
+                if focus is None:
+                    return {"error": "local live is not on"}
+                return {"ok": bool(await focus(args.get("app"), args.get("hint")))}
             case "task_status":
                 return self.describe(self.tasks.get(args["id"]))
             case "set_mode":

@@ -28,6 +28,7 @@ import time
 from typing import AsyncIterator, Sequence
 
 from .. import instant
+from ..ax_access import activate_app, enable_manual_accessibility
 from ..audio.continuous import STOP, ContinuousVoice, media_pause_word, stop_word
 from ..audio.stt import make_stt
 from ..types import Frame, ToolSpec
@@ -131,6 +132,12 @@ class LocalLiveBackend:
         self.prefers_crops = False
         self.idle_s = 0.0
         self.wake = (wake or getattr(config, "live_wake", "") or "Мира").strip() or "Мира"
+        wake_words = [part.strip() for part in self.wake.split(",") if part.strip()]
+        if any(part.casefold() == "мира" for part in wake_words) and not any(
+            part.casefold() == "мера" for part in wake_words
+        ):
+            wake_words.append("Мера")  # a frequent Russian Whisper spelling of the default
+        self.wake = ", ".join(wake_words) or "Мира"
         self.silence_ms = int(silence_ms if silence_ms is not None else getattr(config, "live_silence_ms", 800))
         self.stt = None
         self.voice: ContinuousVoice | None = None
@@ -347,42 +354,60 @@ class LocalLiveBackend:
         s.start_instant(f"Удалить текст: {target}", instant.Intent("backspace", count=remove))
         return True
 
-    async def _focus_input(self, app: str | None) -> bool:
+    async def _focus_input(self, app: str | None, hint: str | None = None) -> bool:
         """Find the most likely input field through AX and click it."""
         s = self.session
-        try:
-            elements = await s.ax_query(app)
-        except Exception as exc:
-            _debug(f"input focus query failed: {type(exc).__name__}: {str(exc)[:160]}")
-            return False
-        if not elements:
-            _debug(f"AX query for {app or 'the frontmost app'}: no elements")
-            return False
+        target_app = app
+        if not target_app:
+            front = self.session.state.get("frontmost_app") if isinstance(self.session.state, dict) else None
+            if front and str(front).casefold() not in {"skywan", "ai.skywan.app"}:
+                target_app = str(front)
+        if target_app:
+            _debug(f"manual AX enable for {target_app}: {enable_manual_accessibility(target_app)}")
+            _debug(f"activate for input focus {target_app}: {activate_app(target_app)}")
+            await asyncio.sleep(0.25)
         text_roles = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
         hints = ("сообщ", "ввод", "введите", "спрос", "ask", "message", "prompt", "search", "поиск")
+        hint_tokens = set(re.findall(r"\w+", hint.casefold())) if hint else set()
         candidates = []
-        for element in elements:
-            if not isinstance(element, dict) or element.get("role") not in text_roles:
-                continue
+        for attempt in range(6):
             try:
-                x, y, w, h = (int(element.get(k, 0) or 0) for k in ("x", "y", "w", "h"))
-            except (TypeError, ValueError):
-                continue
-            if w <= 1 or h <= 1:
-                continue
-            label = " ".join(
-                str(element.get(k) or "") for k in ("title", "label", "placeholder", "id", "value")
-            ).casefold()
-            candidates.append((any(token in label for token in hints), w * h, x, y, w, h, element.get("role")))
+                elements = await s.ax_query(target_app) or []
+            except Exception as exc:
+                _debug(f"input focus query failed: {type(exc).__name__}: {str(exc)[:160]}")
+                return False
+            candidates = []
+            for element in elements:
+                if not isinstance(element, dict) or element.get("role") not in text_roles:
+                    continue
+                try:
+                    x, y, w, h = (int(element.get(k, 0) or 0) for k in ("x", "y", "w", "h"))
+                except (TypeError, ValueError):
+                    continue
+                if w <= 1 or h <= 1:
+                    continue
+                label = " ".join(
+                    str(element.get(k) or "") for k in ("title", "label", "placeholder", "id", "value")
+                ).casefold()
+                matched = len(hint_tokens & set(re.findall(r"\w+", label)))
+                candidates.append(
+                    (matched, any(token in label for token in hints), w * h, x, y, w, h, element.get("role"))
+                )
+                _debug(
+                    f"AX text candidate {element.get('role')} at {x},{y} {w}x{h} "
+                    f"label={label[:80]!r} hint_matches={matched}"
+                )
             _debug(
-                f"AX text candidate {element.get('role')} at {x},{y} {w}x{h} "
-                f"label={label[:80]!r}"
+                f"AX query for {target_app or 'the frontmost app'} attempt {attempt + 1}: "
+                f"{len(elements)} elements, {len(candidates)} text fields"
             )
-        _debug(f"AX query for {app or 'the frontmost app'}: {len(elements)} elements, {len(candidates)} text fields")
+            if candidates:
+                break
+            await asyncio.sleep(0.35)
         if not candidates:
             return False
-        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        _, _, x, y, w, h, role = candidates[0]
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        _, _, _, x, y, w, h, role = candidates[0]
         cx, cy = x + w // 2, y + h // 2
         self._turn_seq += 1
         self._pending = None
@@ -466,7 +491,7 @@ class LocalLiveBackend:
                     focus, app = instant.focus_input_command(text)
                     if focus:
                         _debug(f"focus input field in {app or 'the frontmost app'}")
-                        if await self._focus_input(app):
+                        if await self._focus_input(app, instant.focus_input_hint(text)):
                             await self._events.put(LiveEvent("transcript_in", text=text, final=True))
                             self._typed_tail = None
                             await self.session.emit(
