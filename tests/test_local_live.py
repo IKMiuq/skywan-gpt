@@ -77,8 +77,9 @@ def make_session(monkeypatch, tmp_path, stt, *, script='done "готово"\n', 
         monkeypatch.setenv("SKYWAN_FAKE_TTFT_MS", str(ttft_ms))
     seen = {}
 
-    def fake_stt(spec, config):
+    def fake_stt(spec, config, *, initial_prompt=None):
         seen["stt_spec"] = spec
+        seen["initial_prompt"] = initial_prompt
         return stt
 
     monkeypatch.setattr(local_live, "make_stt", fake_stt)
@@ -117,6 +118,7 @@ def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypa
         assert isinstance(backend, LocalLiveBackend)
         assert backend.wake == "Мира" and backend.name == "local:whisper"
         assert seen["stt_spec"] == "whisper:small"
+        assert "Мира" in seen["initial_prompt"] and "Orca" in seen["initial_prompt"]
 
         await feed(s)
         await until(lambda: s.tasks.list() and s.current is None and s.job is not None and s.job.done())
@@ -130,6 +132,15 @@ def test_local_live_uses_local_whisper_and_strips_the_default_wake_word(monkeypa
         await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_voice_debug_is_opt_in(monkeypatch, capsys):
+    monkeypatch.delenv("SKYWAN_DEBUG_VOICE", raising=False)
+    local_live._debug("private phrase")
+    assert "private phrase" not in capsys.readouterr().out
+    monkeypatch.setenv("SKYWAN_DEBUG_VOICE", "1")
+    local_live._debug("private phrase")
+    assert "local live: private phrase" in capsys.readouterr().out
 
 
 def test_speech_without_the_wake_word_never_reaches_the_planner(monkeypatch, tmp_path):

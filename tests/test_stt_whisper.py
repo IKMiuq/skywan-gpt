@@ -1,12 +1,26 @@
 """Local Whisper STT adapter (no key). Uses the installed CLI when there is one."""
+import asyncio
+import os
 import shutil
 import wave
+from pathlib import Path
 
 import pytest
 
 from skywan.audio import stt as stt_module
 from skywan.audio.stt import WhisperCLI, make_stt, mlx_whisper_model, normalize_transcript, pcm_to_wav
 from skywan.config import Config
+
+
+def _write_fake_transcript(cmd, text=""):
+    """Put the result file where the real Whisper CLI would have written it."""
+    if "--output-dir" in cmd:
+        directory = Path(cmd[cmd.index("--output-dir") + 1])
+    elif "--output_dir" in cmd:
+        directory = Path(cmd[cmd.index("--output_dir") + 1])
+    else:
+        directory = Path(cmd[cmd.index("-of") + 1]).parent
+    (directory / "audio.txt").write_text(text, encoding="utf-8")
 
 
 def test_make_stt_whisper_spec(monkeypatch):
@@ -79,8 +93,6 @@ def test_mlx_whisper_maps_short_model_names():
 
 
 def test_whisper_cli_passes_mlx_repo_not_short_alias(monkeypatch):
-    import asyncio
-
     seen = {}
 
     class Proc:
@@ -91,6 +103,7 @@ def test_whisper_cli_passes_mlx_repo_not_short_alias(monkeypatch):
 
     async def fake_exec(*cmd, **kwargs):
         seen["cmd"] = cmd
+        _write_fake_transcript(cmd)
         return Proc()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
@@ -101,8 +114,6 @@ def test_whisper_cli_passes_mlx_repo_not_short_alias(monkeypatch):
 
 
 def test_whisper_prompt_reaches_an_adapter_that_supports_it(monkeypatch):
-    import asyncio
-
     seen = []
 
     class Proc:
@@ -113,6 +124,7 @@ def test_whisper_prompt_reaches_an_adapter_that_supports_it(monkeypatch):
 
     async def fake_exec(*cmd, **kwargs):
         seen.append(list(cmd))
+        _write_fake_transcript(cmd)
         return Proc()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
@@ -123,6 +135,55 @@ def test_whisper_prompt_reaches_an_adapter_that_supports_it(monkeypatch):
     assert "--language" in seen[0] and "ru" in seen[0]
     assert seen[0][seen[0].index("--initial-prompt") + 1] == "Orca, ChatGPT, YouTube"
     assert seen[1][seen[1].index("--initial_prompt") + 1] == "Orca, ChatGPT, YouTube"
+
+
+def test_whisper_child_gets_local_tools_with_a_clean_app_path(monkeypatch, tmp_path):
+    """Finder gives the brain /usr/bin:/bin:...; ffmpeg lives in Homebrew."""
+    seen = {}
+
+    class Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def fake_exec(*cmd, **kwargs):
+        _write_fake_transcript(cmd, "Мира, открой браузер.")
+        seen["env"] = kwargs["env"]
+        return Proc()
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    ffmpeg = tools / "ffmpeg"
+    ffmpeg.write_text("#!/bin/sh\n")
+    ffmpeg.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    monkeypatch.setattr(stt_module, "whisper_tool_dirs", lambda: [str(tools)])
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    stt = WhisperCLI("small", cli="/tmp/mlx_whisper")
+    assert asyncio.run(stt.transcribe(b"\0\0" * 160, 16000)) == "Мира, открой браузер."
+    child_path = seen["env"]["PATH"].split(os.pathsep)
+    assert child_path[:4] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    assert str(tools) in child_path
+    assert shutil.which("ffmpeg", path=seen["env"]["PATH"]) == str(ffmpeg)
+
+
+def test_whisper_missing_transcript_is_an_error_not_silence(monkeypatch):
+    """mlx_whisper exits 0 after skipping the file when ffmpeg is absent."""
+    class Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b"Skipping audio.wav due to FileNotFoundError: ffmpeg"
+
+    async def fake_exec(*cmd, **kwargs):
+        return Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    stt = WhisperCLI("small", cli="/tmp/mlx_whisper")
+    with pytest.raises(RuntimeError, match="ffmpeg"):
+        asyncio.run(stt.transcribe(b"\0\0" * 160, 16000))
 
 
 @pytest.mark.skipif(not shutil.which("whisper"), reason="openai-whisper CLI not installed")

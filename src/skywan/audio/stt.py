@@ -175,6 +175,44 @@ def local_whisper_cli() -> str:
     return ""
 
 
+def whisper_tool_dirs() -> list[str]:
+    """Directories where a Finder-launched brain can still find ffmpeg.
+
+    There is no login-shell PATH for an app started by LaunchServices. mlx_whisper
+    and openai-whisper shell out to ffmpeg to decode the WAV, so a clean PATH
+    makes them skip the file (exit code 0, no transcript) even though the CLI
+    and model themselves were found inside the virtualenv."""
+    candidates = (
+        Path(sys.executable).parent,
+        Path(sys.executable).resolve().parent,
+        Path.home() / ".local" / "bin",
+        Path.home() / ".linuxbrew" / "bin",
+        Path("/opt/homebrew/bin"),
+        Path("/opt/homebrew/sbin"),
+        Path("/usr/local/bin"),
+        Path("/opt/local/bin"),
+        Path("/home/linuxbrew/.linuxbrew/bin"),
+    )
+    return [str(path) for path in candidates if path.is_dir()]
+
+
+def whisper_env() -> dict[str, str]:
+    """The environment for a Whisper child process, with local tools on PATH."""
+    env = dict(os.environ)
+    tool_path: list[str] = []
+    seen: set[str] = set()
+    for directory in (*env.get("PATH", "").split(os.pathsep), *whisper_tool_dirs()):
+        if directory and directory not in seen:
+            seen.add(directory)
+            tool_path.append(directory)
+    env["PATH"] = os.pathsep.join(tool_path)
+    # httpx (model downloads) rejects "[::1]" in NO_PROXY; rewrite it.
+    for k in ("NO_PROXY", "no_proxy"):
+        if env.get(k):
+            env[k] = re.sub(r"^\[([0-9A-Fa-f:]+)\]$", r"\1", env[k].strip())
+    return env
+
+
 _WHISPER_ALIASES = (
     # The prompt often yields mixed-script spellings such as "Orку" or "Oрку".
     (re.compile(r"(?<![\w-])[OoОо0][RrРрPp][KkКк][AaАаУуЕеОо][йЙ]?(?![\w-])", re.I), "Orca"),
@@ -257,11 +295,7 @@ class WhisperCLI:
                     cmd += ["--initial_prompt", "以下是普通话的句子。" + (f" {prompt}" if prompt else "")]
                 elif prompt:
                     cmd += ["--initial_prompt", prompt]
-            env = dict(os.environ)
-            # httpx (model downloads) rejects "[::1]" in NO_PROXY; rewrite it.
-            for k in ("NO_PROXY", "no_proxy"):
-                if env.get(k):
-                    env[k] = re.sub(r"^\[([0-9A-Fa-f:]+)\]$", r"\1", env[k].strip())
+            env = whisper_env()
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=env
             )
@@ -278,10 +312,18 @@ class WhisperCLI:
                     f"{err.decode(errors='replace')[-200:]}"
                 )
             out = Path(d) / "audio.txt"
-            return normalize_transcript(out.read_text(errors="replace").strip()) if out.exists() else ""
+            if not out.exists():
+                detail = err.decode(errors="replace").strip()[-300:]
+                raise RuntimeError(
+                    "local Whisper finished without writing a transcript; ffmpeg is required for "
+                    "mlx-whisper and openai-whisper. Install it (for example, brew install ffmpeg) "
+                    "or put it on PATH"
+                    + (f". Whisper said: {detail}" if detail else "")
+                )
+            return normalize_transcript(out.read_text(errors="replace").strip())
 
 
-def make_stt(spec: str, config: Config) -> STT:
+def make_stt(spec: str, config: Config, *, initial_prompt: str | None = None) -> STT:
     vendor, model = split_spec(spec)
     if vendor == "fake":
         return FakeSTT(model)
@@ -289,7 +331,11 @@ def make_stt(spec: str, config: Config) -> STT:
         return WhisperCLI(
             model,
             language=os.environ.get("SKYWAN_WHISPER_LANGUAGE") or getattr(config, "stt_language", "") or None,
-            initial_prompt=os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(config, "stt_prompt", "") or None,
+            initial_prompt=(
+                initial_prompt
+                if initial_prompt is not None
+                else os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(config, "stt_prompt", "") or None
+            ),
         )
     if vendor in {"openai", "groq", "openai-compatible", "glm", "zhipu", "bigmodel"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)

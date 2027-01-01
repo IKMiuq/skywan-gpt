@@ -21,6 +21,7 @@ while a stop word cancels it.  Unaddressed speech lets the task resume.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import AsyncIterator, Sequence
 
 from ..audio.continuous import STOP, ContinuousVoice, media_pause_word
@@ -29,6 +30,30 @@ from ..types import Frame, ToolSpec
 from .base import LiveEvent, resample_pcm16
 
 RATE = 16000
+
+
+def _debug(message: str) -> None:
+    """Opt-in local diagnosis; off unless the owner started with this flag."""
+    if os.environ.get("SKYWAN_DEBUG_VOICE") == "1":
+        print(f"local live: {message}", flush=True)
+
+
+class _DebugSTT:
+    """Log the audio duration and text returned by the local recognizer."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.name = inner.name
+        self.supports_partials = getattr(inner, "supports_partials", True)
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        try:
+            text = await self.inner.transcribe(pcm, rate)
+        except Exception as exc:
+            _debug(f"stt failed: {type(exc).__name__}: {str(exc)[:200]}")
+            raise
+        _debug(f"stt {len(pcm) / 2 / rate:.2f}s at {rate}Hz -> {text!r}")
+        return text
 
 
 class LocalLiveBackend:
@@ -67,8 +92,18 @@ class LocalLiveBackend:
         if self._worker is not None:
             return
         # This is intentionally not cfg.stt: normal push-to-talk may use a cloud
-        # recognizer, while local Live must work without any API key.
-        self.stt = make_stt(getattr(self.config, "local_live_stt", "whisper:small"), self.config)
+        # recognizer, while local Live must work without any API key. Put the
+        # configured wake word in the prompt too: a custom word may otherwise be
+        # transcribed phonetically and never match.
+        prompt = os.environ.get("SKYWAN_WHISPER_PROMPT") or getattr(self.config, "stt_prompt", "") or ""
+        if self.wake and self.wake.casefold() not in prompt.casefold():
+            prompt = f"{self.wake}, {prompt}".strip(", ")
+        stt = make_stt(
+            getattr(self.config, "local_live_stt", "whisper:small"), self.config, initial_prompt=prompt or None
+        )
+        if os.environ.get("SKYWAN_DEBUG_VOICE") == "1":
+            stt = _DebugSTT(stt)
+        self.stt = stt
         self.voice = ContinuousVoice(
             self._source(),
             self.stt,
@@ -76,6 +111,7 @@ class LocalLiveBackend:
             end_of_speech_s=max(0.8, self.silence_ms / 1000),
             on_speech_start=self._speech_started,
         )
+        _debug(f"listening for wake word={self.wake!r} stt={self.stt.name}")
         self._worker = asyncio.create_task(self._run_voice(), name="skywan-local-live")
 
     async def close(self) -> None:
@@ -135,6 +171,7 @@ class LocalLiveBackend:
 
     def _speech_started(self) -> None:
         """Pause a running planner softly; only a real request replaces it."""
+        _debug("speech started (VAD)")
         # Let the client stop its local TTS as soon as the user starts talking,
         # the same barge-in the realtime backends get from their VAD events.
         self._events.put_nowait(LiveEvent("activity", active=True))
@@ -183,6 +220,10 @@ class LocalLiveBackend:
         assert self.voice is not None
         try:
             async for utterance in self.voice.events():
+                _debug(
+                    f"utterance addressed={utterance.addressed} command={utterance.is_command!r} "
+                    f"text={utterance.text!r}"
+                )
                 if self._closed or not utterance.addressed:
                     continue
                 if utterance.is_command == STOP:
@@ -199,9 +240,11 @@ class LocalLiveBackend:
                 # Show exactly what the planner receives: wake word removed.
                 await self._events.put(LiveEvent("transcript_in", text=utterance.text, final=True))
                 try:
+                    _debug(f"submit {utterance.text!r}")
                     await self._submit(utterance.text)
                 except Exception as exc:
                     message = f"Local voice could not start the task: {type(exc).__name__}: {str(exc)[:160]}"
+                    _debug(message)
                     await self._events.put(LiveEvent("error", text=message))
                     await self.session.emit("error", code="live", message=message)
         except asyncio.CancelledError:

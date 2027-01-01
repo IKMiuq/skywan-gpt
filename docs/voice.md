@@ -33,7 +33,7 @@ What happens to each utterance, in order:
 
 This is the always-on path for the windowed app when **ChatGPT plan** is the selected planner:
 
-1. Install the local Whisper command in the Skywan environment. `make app` installs `mlx-whisper` on Apple Silicon through the `voice` extra; in an existing environment run `.venv/bin/python -m pip install mlx-whisper==0.4.3` (or use `openai-whisper` / `whisper-cli`), and make sure `codex login` is signed in with ChatGPT.
+1. Install the local Whisper command in the Skywan environment. `make app` installs `mlx-whisper` on Apple Silicon through the `voice` extra; in an existing environment run `.venv/bin/python -m pip install mlx-whisper==0.4.3` (or use `openai-whisper` / `whisper-cli`), and make sure `codex login` is signed in with ChatGPT. `mlx-whisper` and `openai-whisper` also require `ffmpeg` (`brew install ffmpeg`). Skywan adds Homebrew's usual folders to the Whisper process's `PATH`, so Live also works when the app is launched from Finder with a clean `PATH`.
 2. In Settings → Models, turn on **Use my ChatGPT plan**. Skywan selects `local:whisper` for Live instead of Gemini Live, so neither `GEMINI_API_KEY` nor `OPENAI_API_KEY` is required.
 3. In Settings → Voice → **Live voice**, set the wake word. The default is `Мира`; matching is case-insensitive, and a comma-separated list adds alternatives. An empty field falls back to `Мира`.
 4. Open the popover and turn **Live** on. The microphone stays open. Audio is segmented by the energy VAD and transcribed on this Mac; only a final transcript containing the wake word is passed to the planner, with the wake word removed.
