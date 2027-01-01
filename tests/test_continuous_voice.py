@@ -211,6 +211,14 @@ def test_wake_word_decides_what_is_addressed(text, wake, rest, addressed):
     assert utt.is_command is None or addressed  # never a command when it is not for us
 
 
+def test_russian_wake_word_is_case_insensitive_and_stripped():
+    assert split_wake("мира, открой браузер", "Мира") == ("открой браузер", True)
+    assert split_wake("МИРА, пауза!", "Мира") == ("пауза", True)
+    assert split_wake("открой браузер", "Мира") == ("открой браузер", False)
+    utt = classify("Мира, пауза", wake="Мира")
+    assert (utt.addressed, utt.text, utt.is_command, utt.intent.keys) == (True, "пауза", "press", ("space",))
+
+
 @pytest.mark.parametrize(
     "text, kind", [("向下滚动", "scroll"), ("scroll down", "scroll"), ("open Safari", "open"), ("按回车", "press")]
 )
@@ -318,6 +326,59 @@ async def _instant():
     assert await asyncio.wait_for(session.run(), 5) == 0
     assert [k for k, _ in brain.log] == ["instant", "start", "instant", "start", "start"]
     assert brain.started == ["向下滚动", "open Safari", "写一封邮件给 Anna"]
+
+
+def test_russian_stop_while_idle_pauses_media_without_a_model():
+    asyncio.run(_idle_stop_pauses_media("Мира, стоп"))
+    asyncio.run(_idle_stop_pauses_media("Мира, пауза"))
+
+
+async def _idle_stop_pauses_media(text):
+    brain = FakeBrain()
+    brain.gate.set()
+    session = ContinuousSession(
+        ContinuousVoice(frames("s" * 10 + "." * 40), ScriptedSTT(text), vad=vad(), wake="Мира"),
+        brain, printer=lambda _l: None, idle_exit_s=0.2, poll_s=0.05,
+    )
+    assert await asyncio.wait_for(session.run(), 5) == 0
+    assert brain.started == ["пауза"] and brain.log[0] == ("instant", "press")
+
+
+def test_orca_instruction_runs_in_the_background_and_voice_keeps_listening():
+    asyncio.run(_orca_background())
+
+
+async def _orca_background():
+    brain = FakeBrain()
+    brain.gate.set()
+    release = asyncio.Event()
+    seen, lines = [], []
+
+    async def ask(text):
+        seen.append(text)
+        await release.wait()
+        return "Orca: поручение отправлено"
+
+    stt = ScriptedSTT("Мира, попроси Orca создать заметку про отпуск", "Мира, second task")
+    session = ContinuousSession(
+        ContinuousVoice(frames(("s" * 10 + "." * 40) * 2), stt, vad=vad(), wake="Мира"),
+        brain, printer=lines.append, orca=ask, idle_exit_s=0.2, poll_s=0.05,
+    )
+    run = asyncio.create_task(session.run())
+    try:
+        await until(lambda: seen and brain.started == ["second task"])
+        # The next spoken request was processed while the Orca send was still pending.
+        assert not release.is_set() and not run.done()
+        release.set()
+        assert await asyncio.wait_for(run, 5) == 0
+    finally:
+        release.set()
+        if not run.done():
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+    assert seen == ["создать заметку про отпуск"]
+    assert "second task" not in seen
+    assert any("Orca: поручение отправлено" in line for line in lines)
 
 
 def test_idle_exit_ends_the_session_when_nothing_is_said():
@@ -445,3 +506,28 @@ def test_continuous_run_drives_the_brain_from_a_wav(tmp_path):
     assert [k for k, _ in brain.log] == ["instant", "start"]
     assert 0 <= brain.user_idle() < 60  # the voice-aware idle wrapper replaced None
     assert any("file " in line and "every utterance goes to the agent" in line for line in lines)
+
+
+def test_continuous_run_hands_an_orca_instruction_to_the_bridge(tmp_path, monkeypatch):
+    audio.write_wav(tmp_path / "orca.wav", silence(0.3) + tone(2.0) + silence(1.0), RATE)
+    brain = FakeBrain()
+    brain.gate.set()
+    cfg = Config()
+    cfg.stt = "fake:Мира попроси Orca заметку"
+    cfg.partial_every_s = 10
+    args = types.SimpleNamespace(voice_file=str(tmp_path / "orca.wav"), wake="Мира", end_of_speech=0.8,
+                                 no_tts=True, barge_ack="", idle_exit=2.0, live=False)
+    sent = []
+
+    async def fake_send(text, *, config, dry_run=False, **kwargs):
+        sent.append((text, dry_run))
+        await asyncio.sleep(1.0)  # longer than the remaining WAV: status must still be printed
+        return types.SimpleNamespace(message="Orca: поручение отправлено")
+
+    monkeypatch.setattr("skywan.orca_bridge.send_instruction", fake_send)
+    lines = []
+    code = asyncio.run(asyncio.wait_for(cli._continuous_run(args, cfg, brain, lines.append), 10))
+    assert code == 0
+    assert sent == [("заметку", True)]  # the CLI dry-run validates but sends nothing
+    assert brain.started == []  # an Orca instruction never becomes a planner task
+    assert any("Orca: поручение отправлено" in line for line in lines)

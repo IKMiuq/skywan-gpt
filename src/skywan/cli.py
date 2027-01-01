@@ -676,6 +676,7 @@ async def _continuous_run(args, cfg: Config, brain, out) -> int:
     task, an instant command or a stop (audio/continuous.py). Returns the exit code."""
     from .audio import ContinuousSession, ContinuousVoice, TTSSpeaker, make_stt, mic_chunks, wav_chunks
     from .audio.continuous import default_tts_command
+    from .orca_bridge import OrcaError, send_instruction
 
     stt = make_stt(cfg.stt, cfg)
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
@@ -685,8 +686,20 @@ async def _continuous_run(args, cfg: Config, brain, out) -> int:
         source, stt, wake=args.wake, end_of_speech_s=end_s, partial_every_s=cfg.partial_every_s,
         on_partial=lambda text: out(f"voice ~ {text!r}"),
     )
+
+    async def ask_orca(text: str) -> str:
+        try:
+            receipt = await send_instruction(
+                text, config=cfg, dry_run=not bool(getattr(args, "live", False))
+            )
+            return receipt.message
+        except OrcaError as exc:
+            message = str(exc)
+            return message if message.lower().startswith("orca") else f"Orca: {message}"
+
     session = ContinuousSession(
         voice, brain, printer=out, tts=tts, ack=args.barge_ack, stop_ack=args.barge_ack, idle_exit_s=args.idle_exit,
+        orca=ask_orca,
     )
     # While the user speaks (and until the session has decided what the speech
     # means), the brain's "interrupted: wait for the user to be idle" loop has

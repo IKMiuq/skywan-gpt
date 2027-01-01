@@ -49,6 +49,34 @@ from skywan.server.session import HEADER
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("открой браузер", "open", dict(text="Safari")),
+        ("введи текст привет", "type", dict(text="привет")),
+        ("веди текст привет", "type", dict(text="привет")),
+        ("ввести текст: привет, как дела?", "type", dict(text="привет, как дела?")),
+        ("напечатай текст Привет, мир", "type", dict(text="Привет, мир")),
+        ("набери в поле текст привет", "type", dict(text="привет")),
+        ("запусти калькулятор", "open", dict(text="Calculator")),
+        ("пауза", "press", dict(keys=("space",))),
+        ("поставь видео на паузу", "press", dict(keys=("space",))),
+        ("удали текст", "clear", dict()),
+        ("удали введенный текст", "clear", dict()),
+        ("очисти поле", "clear", dict()),
+        ("удали последнее слово", "press", dict(keys=("option", "backspace"))),
+        ("отправь текст", "press", dict(keys=("return",))),
+        ("отправить текст", "press", dict(keys=("return",))),
+        ("нажми на кнопку «Отправить»", "press", dict(keys=("return",))),
+        ("нажми кнопку отправить", "press", dict(keys=("return",))),
+        ("кликни мышкой на кнопку «Отправить»", "press", dict(keys=("return",))),
+        ("нажми на кнопку стрелочка рядом с корзиной", "press", dict(keys=("return",))),
+        ("нажми на кнопку стрелочку рядом с корзиной", "press", dict(keys=("return",))),
+        ("отправь сообщение по стрелочке рядом с корзиной", "press", dict(keys=("return",))),
+        ("нажми на кнопку со стрелочкой рядом с корзиной", "press", dict(keys=("return",))),
+        ("нажми на стрелку вверх", "press", dict(keys=("return",))),
+        ("кликни мышкой на кнопку стрелка рядом с мусоркой", "press", dict(keys=("return",))),
+        ("попроси Orca создать заметку: отпуск", "orca", dict(text="создать заметку: отпуск")),
+        ("отправь в Orca: сделай заметку", "orca", dict(text="сделай заметку")),
+        ("попроси Орку создать заметку про отпуск", "orca", dict(text="создать заметку про отпуск")),
+        ("попроси Orку создать заметку про отпуск", "orca", dict(text="создать заметку про отпуск")),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -81,6 +109,89 @@ def test_grammar_matches(text, kind, extra):
 )
 def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("введи текст", True),
+        ("ввести текст", True),
+        ("веди текст", True),
+        ("напечатай слово", True),
+        ("набери текст сюда", True),
+        ("введи мне текст, пожалуйста", True),
+        ("введи текст привет", False),
+        ("напечатай сообщение в поле поиска", False),
+        ("напиши текст", False),
+        ("открой текст", False),
+        ("type text", False),
+    ],
+)
+def test_only_an_incomplete_type_request_asks_for_its_text(text, expected):
+    assert instant.asks_for_text(text) is expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("удали текст мир", "мир"),
+        ("удали слово мир", "мир"),
+        ("удали только текст «мир»", "мир"),
+        ("удали текст привет мир", "привет мир"),
+        ("удали текст", None),
+        ("удали введенный текст", None),
+        ("удали последнее слово", None),
+        ("очисти поле", None),
+    ],
+)
+def test_delete_text_target_is_only_the_named_suffix(text, expected):
+    assert instant.delete_text_target(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("поставь курсор в поле для ввода", (True, None)),
+        ("поставь курсор в поле для вода в приложении DeepSeek Harness", (True, "DeepSeek Harness")),
+        ("поставь курсор в поле ввода", (True, None)),
+        ("сфокусируйся на поле ввода", (True, None)),
+        ("фокус на поле ввода", (True, None)),
+        ("поставь курсор, в поле для ввода с надписью «Видите ответ»", (True, None)),
+        ("поставь курсор, в поле для водотекста в DeepSeek, в поле введите ответ", (True, "DeepSeek Harness")),
+        ("приложение открыто. Поставь курсор вода в поле для вода с надписью «Видите ответ»", (True, None)),
+        ("введи текст привет", (False, None)),
+        ("открой поле ввода", (False, None)),
+    ],
+)
+def test_focus_input_prefers_the_named_application(text, expected):
+    assert instant.focus_input_command(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("поставь курсор, в поле для ввода с надписью «Видите ответ»", "Видите ответ"),
+        ("поставь курсор в поле для водотекста в DeepSeek, в поле введите ответ", "ответ"),
+        ("поставь курсор в поле для ввода", None),
+    ],
+)
+def test_focus_input_extracts_the_named_field_hint(text, expected):
+    assert instant.focus_input_hint(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("сделай активным приложение Orca", "Orca"),
+        ("активируй Orca", "Orca"),
+        ("переключись на приложение Orca", "Orca"),
+        ("разверни приложение Orca", "Orca"),
+        ("открой приложение Orca", None),
+        ("введи текст Orca", None),
+    ],
+)
+def test_activate_app_command(text, expected):
+    assert instant.activate_app_command(text) == expected
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
@@ -117,6 +228,32 @@ def test_plan_lines_parse_and_pass_through_the_gate():
         instant.plan(click, 640, 400, (700, 20))
     # Scrolls land at the pointer when it is over the frame.
     assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
+
+
+def test_clear_text_selects_all_then_deletes():
+    lines = instant.plan(instant.match("удали введенный текст"), 640, 400)
+    assert lines == ["press cmd+a", "press backspace"]
+    assert all(isinstance(parse_line(line, width=640, height=400), Command) for line in lines)
+
+
+def test_backspace_intent_plans_exact_character_deletions():
+    lines = instant.plan(instant.Intent("backspace", count=4), 640, 400)
+    assert lines == ["press backspace"] * 4
+    assert all(isinstance(parse_line(line, width=640, height=400), Command) for line in lines)
+
+
+def test_russian_browser_and_media_pause_plan_supported_commands():
+    browser = instant.match("открой браузер")
+    assert instant.plan(browser, 640, 400) == ['open "Safari"']
+    assert isinstance(parse_line('open "Safari"', width=640, height=400), Command)
+    pause = instant.match("поставь видео на паузу")
+    assert instant.plan(pause, 640, 400) == ["press space"]
+    assert isinstance(parse_line("press space", width=640, height=400), Command)
+    # An explicit "отправь в Orca" is a bridge instruction, never a GUI command.
+    orca = instant.match("отправь в Orca: сделай заметку")
+    assert orca.kind == "orca" and orca.text == "сделай заметку"
+    with pytest.raises(instant.InstantError, match="Orca bridge"):
+        instant.plan(orca, 640, 400)
 
 
 def test_open_is_a_gated_command():
@@ -373,3 +510,20 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_russian_browser_and_pause_use_the_instant_gate_with_a_fake_client(monkeypatch):
+    """The client is the fake executor: no real app, key or input event is touched."""
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            for text, line in (("открой браузер", 'open "Safari"'), ("пауза", "press space")):
+                await send(ws, "input.text.append", text=text)
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == line and c["mode"] == "dry-run"
+                await ack(ws, c)
+                await until(ws, "task.updated", title=text, state="done")
+                await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(run())

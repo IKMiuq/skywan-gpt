@@ -71,7 +71,7 @@ In the app: Settings → Models → **GLM (智谱)**, paste the key (stored in t
 | Skydive-style UI (Blossom dock tile, glass composer, indigo gradient, new icon) | ✅ 0.3 | Settings → General → "Show the Blossom in the Dock" |
 | Overlay-only tasks are no longer redone by step_done | ✅ 0.3 | ink lives outside the app frame; fix verified live |
 | Top-of-screen composer (tap ⌃Space to open, hold still talks) | ✅ 0.4 | Skydive / ChatGPT-style glass bar; Enter sends, Esc closes; the menu-bar icon toggles the dialog; 0.5.1 follows the pointer across displays, optional "stays until closed" |
-| `skywan://composer` / `ask?text=` / `popover` / `stop` / `close` deep links | ✅ 0.4 | any web page or app can summon Skywan; see [docs/embedding.md](docs/embedding.md) |
+| `skywan://composer` / `ask?text=` / `popover` / `live?on=1` / `settings` / `stop` / `close` deep links | ✅ 0.4 | any web page or app can summon Skywan; see [docs/embedding.md](docs/embedding.md) |
 | Bring your own key: paste it in Settings → Models; CLI: `skywan keys set glm` (private file) | ✅ 0.4–0.6 | **never touches the Keychain, no prompts**; Zhipu personal or Coding Plan keys, OpenAI, ...; environment wins |
 | Continuous voice session `--continuous` (VAD, wake word, barge-in, idle exit) | ✅ 0.4 | works with any chat model; tested with GLM 5.4 + local Whisper |
 | Local Whisper transcription `--stt whisper:small` (no key, offline) | ✅ 0.4 | openai-whisper / mlx_whisper / whisper-cli; simplified-Chinese nudge |
@@ -130,7 +130,13 @@ skywan run --voice --continuous --wake skywan --stt whisper:small \
   --provider glm:glm-5.4 --decider structured:glm:glm-5.4              # mic always on: wake word, acts while you talk, speech interrupts, idle exit
 ```
 
-In a continuous session instant commands ("scroll down", "打开 Safari") skip the model; everything else goes to the planner; "停 / stop / wait" cancels; `--idle-exit 120` ends the session after silence; Esc ×2 always stops. Local Whisper needs no key (`pip install openai-whisper`); GLM's `glm-asr` needs a separate resource pack.
+In a continuous session instant commands ("scroll down", "打开 Safari", "открой браузер", "пауза", «введи текст привет» — everything after «текст» is typed literally) skip the model; everything else goes to the planner; "停 / stop / wait" cancels; `--idle-exit 120` ends the session after silence; Esc ×2 always stops. Local Whisper needs no key (`pip install 'skywan[voice]'`, or `mlx-whisper` on Apple Silicon); GLM's `glm-asr` needs a separate resource pack.
+
+In the macOS app, choose **Settings → Models → Use my ChatGPT plan**, then turn **Live** on. Live then uses local Whisper (`stt = "whisper:small"`, `stt_language = "ru"` by default; `make app` installs `mlx-whisper` on Apple Silicon) and the wake word from **Settings → Voice → Live voice** — `Мира` by default, case-insensitive and editable. Local Whisper also needs `ffmpeg` (`brew install ffmpeg`). Finder launches need no venv activation or environment variables: Skywan finds `mlx_whisper` beside its `.venv/bin/python` and looks in Homebrew's usual folders for `ffmpeg` automatically.
+
+Saying **«Мира, открой браузер»** opens Safari instantly, without a planner call; **«Мира, пауза»** (or bare **«Мира, стоп»** while no Skywan task is running) sends Space without a planner call. The planner handles longer requests such as **«Мира, включи видео про …»** through the ChatGPT plan; no Gemini or OpenAI API key is needed. A new addressed request replaces a running planner task, and unaddressed speech is ignored. Replies use the selected system/cloud voice and are not double-spoken in local Live. Screen Recording, Microphone, Accessibility and (for global stop/takeover) Input Monitoring are needed in the app.
+
+An explicit **Orca bridge** can hand a request to an existing Orca agent: put its session id from `orca agent list` into `~/.config/skywan/config.toml` as `orca_target = "orca_session_id:..."`, then say **«Мира, попроси Orca создать заметку: …»**. It uses only the installed Orca CLI, never MCP or UI clicks. See [docs/voice.md](docs/voice.md) for Orca setup and the full acceptance checklist.
 
 ## Control another Mac
 

@@ -7,6 +7,12 @@
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
+    пауза / поставь видео на паузу -> press space (no model)
+    открой браузер             -> open "Safari" (the built-in browser on macOS)
+    введи текст <text>         -> type "<text>" (everything after «текст»)
+    удали текст / очисти поле  -> press cmd+a, press delete
+    отправь текст / нажми кнопку отправить -> press return
+    попроси Orca … / отправь в Orca: … -> the configured Orca bridge
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
 
@@ -61,6 +67,107 @@ _REPEAT = re.compile(
     re.I,
 )
 
+# ---- Russian instant commands and the Orca bridge ----------------------------
+_RU_PAUSE = re.compile(
+    r"^(?:пауза(?:\s+видео)?|поставь(?:\s+видео)?\s+на\s+паузу|приостанови(?:\s+видео)?|останови\s+видео)$",
+    re.I,
+)
+_EN_PAUSE_VIDEO = re.compile(r"^(?:pause|pause the video|pause video)$", re.I)
+_RU_TYPE_REQUEST = re.compile(
+    r"^(?:введи|ввести|веди|вести|напечатай|напечатать|набери|набрать)"
+    r"(?:\s+(?:мне|пожалуйста))?"
+    r"(?:\s+(?:какой-нибудь|какой-то|любой))?"
+    r"\s+(?:текст|слово|сообщение|что-нибудь|что-то)"
+    r"(?:\s+(?:сюда|здесь|тут))?"
+    r"(?:\s*,?\s*пожалуйста)?$",
+    re.I,
+)
+_RU_TYPE_VERB = re.compile(r"^(?:введи|ввести|веди|вести|напечатай|напечатать|набери|набрать)\b", re.I)
+_RU_TEXT_KEYWORD = re.compile(r"(?<!\w)текст(?!\w)", re.I)
+_RU_CLEAR = re.compile(
+    r"^(?:удали|удалить|сотри|стереть|очисти|очистить|убери|убрать)\s+"
+    r"(?:(?:весь|всю|все|всё|введ[её]нный|введенную|набранный|набранное|написанный|написанное)\s+)?"
+    r"(?:текст|поле|ввод)(?:\s+(?:целиком|полностью))?$",
+    re.I,
+)
+_RU_DELETE_WORD = re.compile(
+    r"^(?:удали|удалить|сотри|стереть|убери|убрать)\s+(?:последнее\s+)?слово$", re.I
+)
+_RU_SEND = re.compile(
+    r"^(?:отправь|отправить|пошли|послать|отошли|отослать)(?:\s+(?:текст|сообщение|это|его|е[её]))?$",
+    re.I,
+)
+_RU_SEND_BUTTON = re.compile(
+    r"^(?:нажми|нажать|кликни|кликнуть|щелкни|щёлкни|щёлкнуть|щелкнуть)\s+"
+    r"(?:(?:мышкой|мышью|курсором)\s+)?"
+    r"(?:(?:на|по)\s+)?(?:(?:кнопку|кнопка)\s+)?"
+    r"(?:отправить|отправка|send|[«\"'“]отправить[»\"'”])$",
+    re.I,
+)
+_RU_SEND_ARROW = re.compile(
+    r"^(?:нажми|нажать|кликни|кликнуть|щелкни|щёлкни|щёлкнуть|щелкнуть)\s+"
+    r"(?:(?:мышкой|мышью|курсором)\s+)?"
+    r"(?:(?:на|по)\s+)?(?:(?:кнопку|кнопка)\s+)?"
+    r"(?:стрелочк[а-яё]*|стрелк[а-яё]*)"
+    r"(?:\s+(?:вверх|рядом\s+с\s+(?:корзиной|мусоркой)))?$",
+    re.I,
+)
+_RU_ARROW_NEAR_TRASH = re.compile(
+    r"\b(?:стрелочк|стрелк)\w*\b[^.!?]{0,30}\bрядом\s+с\s+(?:корзиной|мусоркой)\b", re.I
+)
+_RU_SEND_ACTION = re.compile(
+    r"\b(?:нажми|нажать|нажмите|кликни|кликнуть|щёлкни|щелкни|отправь|отправить|пошли|послать|отошли|отослать)\b",
+    re.I,
+)
+_RU_DELETE_TARGET = re.compile(
+    r"^(?:удали|удалить|сотри|стереть|убери|убрать)\s+"
+    r"(?:(?:только|часть|фрагмент|кусок)\s+)?(?:текст|слово)\b\s*[:,—–-]?\s*(.+)$",
+    re.I,
+)
+_RU_FOCUS_SIGNAL = re.compile(
+    r"(?:(?:поставь|поставить|переведи|перевести)\s+курсор\b|"
+    r"(?:сфокусируйся|сфокусироваться|фокус)\b)",
+    re.I,
+)
+_RU_FOCUS_FIELD = re.compile(r"\bпол[ея]\b[^.!?]{0,80}?(?:ввод|вод|введ)\w*", re.I)
+_RU_FOCUS_APP = re.compile(r"\bв\s+(?:приложении|окне|программе)\s+([^,.;!?]+)", re.I)
+_RU_FOCUS_DEEPSEEK = re.compile(r"\bDeepSeek(?:\s+Harness)?\b", re.I)
+_RU_ACTIVATE = re.compile(
+    r"^(?:(?:сделай|сделать)\s+активн(?:ым|ой)|(?:активируй|активировать)|"
+    r"(?:переключись|переключиться)(?:\s+на)?|(?:разверни|развернуть))\s+"
+    r"(?:(?:приложение|окно|программу)\s+)?(.+)$",
+    re.I,
+)
+_RU_OPEN = re.compile(r"^(?:открой|открыть|запусти|запустить)\s+(.+)$", re.I)
+_RU_APP_ALIASES = {
+    "браузер": "Safari",
+    "сафари": "Safari",
+    "safari": "Safari",
+    "хром": "Google Chrome",
+    "chrome": "Google Chrome",
+    "google chrome": "Google Chrome",
+    "калькулятор": "Calculator",
+    "заметки": "Notes",
+    "терминал": "Terminal",
+    "настройки": "System Settings",
+    "почта": "Mail",
+    "календарь": "Calendar",
+    "файндер": "Finder",
+    "музыка": "Music",
+    "фотографии": "Photos",
+}
+_ORCA_NAME = r"(?:[OoОо][RrРр][CcСс][AaАа]|[OoОо0][RrРрPp][KkКк][AaАаУуЕеОо][йЙ]?)"
+_ORCA_RU = re.compile(
+    rf"^(?:(?:попроси|попросить|скажи|вели)\s+{_ORCA_NAME}(?:\s*,?\s*(?:чтобы|что\s+бы))?|"
+    rf"(?:отправь|передай|перешли|пошли)\s+(?:это\s+)?(?:в\s+)?{_ORCA_NAME}(?:\s+сообщение)?)"
+    r"\s*[:,—–-]?\s*(.+)$",
+    re.I,
+)
+_ORCA_EN = re.compile(
+    r"^(?:(?:ask|tell)\s+orca(?:\s+to)?|send\s+(?:this\s+)?to\s+orca)\s*[:,—–-]?\s*(.+)$",
+    re.I,
+)
+
 # ---- 中文即时指令 ------------------------------------------------------------
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 _ZH_POLITE = re.compile(
@@ -90,7 +197,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | orca | clear | backspace
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -105,6 +212,134 @@ def _clean(text: str) -> str:
     s = _POLITE.sub("", s)
     s = re.sub(r"\s+please$", "", s, flags=re.I)
     return s.rstrip(" .!").strip()
+
+
+def orca_instruction(text: str) -> str | None:
+    """The instruction after an explicit "ask Orca / send to Orca" voice phrase."""
+    if not isinstance(text, str):
+        return None
+    s = _clean(text)
+    m = _ORCA_RU.match(s) or _ORCA_EN.match(s)
+    if not m:
+        return None
+    instruction = m.group(1).strip().strip(_SEPARATORS_FOR_ORCA)
+    return instruction or None
+
+
+_SEPARATORS_FOR_ORCA = " \t\r\n,，。.!！?？:：;；、\"'“”‘’()（）[]【】"
+
+
+def _match_ru(s: str) -> Intent | None:
+    if _RU_PAUSE.match(s) or _EN_PAUSE_VIDEO.match(s):
+        return Intent("press", keys=("space",))
+    if _RU_ARROW_NEAR_TRASH.search(s) and _RU_SEND_ACTION.search(s):
+        return Intent("press", keys=("return",))
+    if _RU_CLEAR.match(s):
+        return Intent("clear")
+    if _RU_DELETE_WORD.match(s):
+        return Intent("press", keys=("option", "backspace"))
+    if _RU_SEND.match(s) or _RU_SEND_BUTTON.match(s) or _RU_SEND_ARROW.match(s):
+        # Return is the send shortcut in the focused chat/input field; this is
+        # far more reliable than guessing the Send button's coordinates.
+        return Intent("press", keys=("return",))
+    # Explicit one-shot typing: everything after the word «текст» is literal.
+    # "Мира, введи текст привет" -> type "привет" (no planner, no follow-up).
+    verb = _RU_TYPE_VERB.match(s)
+    if verb is not None:
+        keyword = _RU_TEXT_KEYWORD.search(s, verb.end())
+        if keyword is not None:
+            body = s[keyword.end():].lstrip(" \t\r\n,.;:—–-").strip()
+            if (
+                body
+                and "\n" not in body
+                and "\r" not in body
+                and len(body) <= MAX_TYPE_CHARS
+                and body.isprintable()
+            ):
+                return Intent("type", text=body)
+    m = _RU_OPEN.match(s)
+    if m:
+        name = re.sub(r"\s+(?:приложение|апп|app)$", "", m.group(1).strip(), flags=re.I).strip()
+        app = _RU_APP_ALIASES.get(name.casefold())
+        if app:
+            return Intent("open", text=app)
+    return None
+
+
+def asks_for_text(text: str) -> bool:
+    """Whether this is a request to type something, with the text still missing.
+
+    «введи текст» asks. A request with content after the word «текст» is an
+    ordinary instant type command (everything after the keyword is literal).
+    """
+    if not isinstance(text, str):
+        return False
+    return _RU_TYPE_REQUEST.match(_clean(text)) is not None
+
+
+def delete_text_target(text: str) -> str | None:
+    """The text named after «удали текст …», or None for other deletion forms.
+
+    Voice output has no reliable mouse target. Local Live uses this only for a
+    suffix of text it just typed into the focused field, where Backspace is
+    exact; «удали текст» without a target remains the clear-field command.
+    """
+    if not isinstance(text, str):
+        return None
+    match = _RU_DELETE_TARGET.match(_clean(text))
+    if match is None:
+        return None
+    target = match.group(1).strip()
+    if len(target) >= 2 and target[0] in "«\"“'" and target[-1] in "»\"”'":
+        target = target[1:-1].strip()
+    if not target or len(target) > MAX_TYPE_CHARS:
+        return None
+    return target
+
+
+def focus_input_command(text: str) -> tuple[bool, str | None]:
+    """Whether this asks to put the caret in an input field, and in which app.
+
+    The second value is the app named after «в приложении …», or None for the
+    frontmost app. Local Live resolves it through Accessibility (no planner).
+    """
+    if not isinstance(text, str):
+        return False, None
+    s = _clean(text)
+    if not _RU_FOCUS_SIGNAL.search(s) or not _RU_FOCUS_FIELD.search(s):
+        return False, None
+    app_match = _RU_FOCUS_APP.search(s)
+    if app_match is not None:
+        return True, app_match.group(1).strip(" «»\"'") or None
+    if _RU_FOCUS_DEEPSEEK.search(s) is not None:
+        return True, "DeepSeek Harness"
+    return True, None
+
+
+def focus_input_hint(text: str) -> str | None:
+    """A field label/placeholder spoken with the focus command, when present."""
+    if not isinstance(text, str):
+        return None
+    s = _clean(text)
+    match = re.search(
+        r"(?:с\s+(?:надписью|подсказкой|текстом))\s*[«\"“']?([^»\"”',.;!?]+)", s, re.I
+    )
+    if match is not None:
+        return match.group(1).strip() or None
+    match = re.search(r"\bполе\s+введите\s+([^,.;!?]+)", s, re.I)
+    if match is not None:
+        return match.group(1).strip() or None
+    return None
+
+
+def activate_app_command(text: str) -> str | None:
+    """The app named by «сделай активным приложение X» / «активируй X»."""
+    if not isinstance(text, str):
+        return None
+    match = _RU_ACTIVATE.match(_clean(text))
+    if match is None:
+        return None
+    return match.group(1).strip(" «»\"'") or None
 
 
 def _quoted(s: str) -> str | None:
@@ -207,6 +442,12 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     s = _clean(text)
     if not s:
         return None
+    instruction = orca_instruction(s)
+    if instruction:
+        return Intent("orca", text=instruction)
+    ru = _match_ru(s)
+    if ru is not None:
+        return ru
     if _CJK.search(s):
         return _match_zh(s, last_scroll=last_scroll, now=now)
     low = s.lower()
@@ -323,8 +564,16 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
+    if k == "clear":
+        # Backspace is the same key as Quartz's "delete", but names character
+        # deletion rather than file deletion for the safety heuristic.
+        return ["press cmd+a", "press backspace"]
+    if k == "backspace":
+        return ["press backspace"] * max(1, min(int(intent.count), MAX_TYPE_CHARS))
     if k == "open":
         return ["open " + quote(intent.text)]
+    if k == "orca":
+        raise InstantError("Orca instructions are sent by the Orca bridge, not as Skywan command lines.")
     if k == "click":
         if pointer is None:
             raise InstantError("Point at what to click, then hold the talk keys and say “click”: "

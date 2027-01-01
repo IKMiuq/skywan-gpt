@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import sys
 import uuid
 from io import BytesIO
 

@@ -40,6 +40,24 @@ import Testing
         #expect(LiveProviders.forApp(nil) == LiveProviders.appDefault)
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
+        #expect(LiveProviders.forApp("local:whisper") == "local:whisper")
+    }
+
+    @Test func chatGPTPlanUsesLocalWhisperLiveInsteadOfGemini() {
+        #expect(LiveProviders.forApp("gemini-live:gemini-4-live", brainProvider: ChatGPTPlan.providerName)
+                == LiveProviders.local)
+        #expect(LiveProviders.forApp(nil, brainProvider: ChatGPTPlan.providerName) == "local:whisper")
+        #expect(LiveProviders.forApp("openai-realtime:gpt-realtime", brainProvider: "OpenAI")
+                == "openai-realtime:gpt-realtime")
+        #expect(LiveProviders.defaultWakeWord == "Мира")
+    }
+
+    @Test func liveStartCarriesTheOptionalLocalWakeWord() throws {
+        let start = LiveStart(provider: "local:whisper", wake: "Мира")
+        let data = try JSONEncoder().encode(start)
+        #expect(try JSONDecoder().decode(LiveStart.self, from: data) == start)
+        let old = try JSONDecoder().decode(LiveStart.self, from: Data(#"{"provider":"gemini-live:x"}"#.utf8))
+        #expect(old.provider == "gemini-live:x" && old.wake == nil)
     }
 
     @Test func sessionCreateAdvertisesLiveCapabilities() throws {

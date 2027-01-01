@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import uuid
@@ -17,10 +18,12 @@ from .. import instant
 from ..audio.stt import make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
+from ..config import split_spec
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..memory import Memory
+from ..orca_bridge import OrcaError, send_instruction as send_orca_instruction
 from ..providers import get_provider
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -83,6 +86,7 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        self.current_brain = None  # the planner of the active task, for voice barge-in
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -114,6 +118,15 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        # Local Live speaks through the app's own speech engine. Remember its
+        # playback window so the backend can ignore the microphone hearing that
+        # voice; without this the app cuts its own question off and treats the
+        # echo as the user's answer.
+        if kind == "say" and self.live is not None:
+            backend = getattr(self.live, "backend", None)
+            note = getattr(backend, "note_say", None)
+            if note is not None:
+                note(str(data.get("text", "")))
         # One frame at a time: the reply preview is sent from its own task while
         # the task flow sends commands, and concurrent ws.send() calls corrupt the stream.
         async with self._send_lock:
@@ -345,7 +358,7 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                await self.live_start(d.get("provider"), d.get("wake"))
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -429,7 +442,11 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=(
+                (lambda message: print(f"planner: {message}", flush=True))
+                if os.environ.get("SKYWAN_DEBUG_VOICE") == "1"
+                else (lambda _: None)
+            ),
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,
@@ -469,6 +486,8 @@ class Session:
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
+                if intent.kind == "orca":
+                    return self.start_orca(text, intent, mode)
                 return self.start_instant(text, intent, mode, decider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -481,6 +500,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        self.current_brain = b
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -547,6 +567,53 @@ class Session:
             await self.emit("error", code="task", message=f"Task failed: {type(exc).__name__}: {str(exc)[:160]}")
         self.tasks.done(t.id)
         self.current = None
+        if self.current_brain is b:
+            self.current_brain = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    # ------------------------------------------------------------- Orca bridge
+    def start_orca(self, text, intent, mode=None):
+        """Queue a voice/text instruction for the configured existing Orca agent."""
+        self.validate_mode(mode or self.mode)
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant="orca")
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self.current_brain = None
+        self.job = asyncio.create_task(self.run_orca(t, intent))
+        return self.describe(t)
+
+    async def run_orca(self, t, intent):
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            if self.mode == "guide":
+                raise OrcaError("Guide mode never sends to Orca.")
+            receipt = await send_orca_instruction(
+                intent.text, config=self.cfg, dry_run=self.mode == "dry-run"
+            )
+            message = receipt.message
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+        except OrcaError as exc:
+            message = str(exc)
+            if not message.lower().startswith("orca"):
+                message = "Orca: " + message
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+            await self.emit("error", code="orca", message=message[:300])
+        except Exception as exc:
+            message = f"Orca bridge failed: {type(exc).__name__}: {str(exc)[:160]}"
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+            await self.emit("error", code="orca", message=message[:300])
+        self.tasks.done(t.id)
+        self.current = None
         await self.publish_tasks()
         await self.label("Listening")
 
@@ -567,6 +634,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
+        self.current_brain = None
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
@@ -588,6 +656,7 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Skywan needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
+                self.current_brain = b
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
@@ -616,17 +685,33 @@ class Session:
             await self.emit("error", code="task", message=f"Task failed: {type(exc).__name__}: {str(exc)[:160]}")
         self.tasks.done(t.id)
         self.current = None
+        self.current_brain = None
         await self.publish_tasks()
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None):
+    async def live_start(self, provider=None, wake=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        if wake is not None and not isinstance(wake, str):
+            raise ValueError("invalid wake word")
+        wake = (wake or cfg.live_wake).strip()
+        if not wake:
+            wake = cfg.live_wake
+        if len(wake) > 80 or not wake.isprintable() or "\x00" in wake:
+            raise ValueError("invalid wake word")
+        spec = provider or cfg.live_provider
+        if split_spec(spec)[0].lower() == "local":
+            # Local Live reuses ContinuousVoice and the normal planner; it has
+            # no realtime provider and needs no Gemini/OpenAI API key.
+            backend = make_backend(
+                spec, cfg, silence_ms=cfg.live_silence_ms, wake=wake, session=self
+            )
+        else:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
         grounder = None
         if cfg.grounder:
             try:
@@ -639,9 +724,15 @@ class Session:
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
-        except Exception:
+        except Exception as exc:
             await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
+            message = "cannot start the live session"
+            if split_spec(spec)[0].lower() == "local":
+                # Local setup failures are actionable (for example, no local
+                # Whisper installed); do not hide the reason behind the
+                # realtime providers' generic message.
+                message = f"local voice could not start: {type(exc).__name__}: {str(exc)[:160]}"
+            await self.emit("live.state", on=False, provider=backend.name, error=message)
             raise ValueError("live session failed to start")
         self.live = agent
         self.audio.clear()
@@ -655,11 +746,13 @@ class Session:
             if notify:
                 await self.emit("live.state", on=False, provider=agent.backend.name)
 
-    async def ax_query(self):
+    async def ax_query(self, app: str | None = None):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        reply = await self.request(
+            key, "ax.query", 2.0, query_id=key, **({"app": app} if app else {})
+        )
         if not reply:
             return None
         wins = reply.get("windows")
@@ -711,6 +804,7 @@ class Session:
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None
+        self.current_brain = None
         self.stopping = False
         if notify:
             await self.label("Paused")
@@ -765,6 +859,26 @@ class Session:
                 )
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
+            case "ax":
+                # Owner-only diagnostic used by the local voice input focus.
+                return await self.ax_query(args.get("app"))
+            case "ax_trust":
+                try:
+                    import ApplicationServices
+
+                    return {"trusted": bool(ApplicationServices.AXIsProcessTrusted())}
+                except Exception as exc:
+                    return {"error": f"{type(exc).__name__}: {exc}"[:200]}
+            case "ax_enable":
+                from ..ax_access import enable_manual_accessibility
+
+                return enable_manual_accessibility(args.get("app"))
+            case "focus_input":
+                backend = getattr(self.live, "backend", None)
+                focus = getattr(backend, "_focus_input", None)
+                if focus is None:
+                    return {"error": "local live is not on"}
+                return {"ok": bool(await focus(args.get("app"), args.get("hint")))}
             case "task_status":
                 return self.describe(self.tasks.get(args["id"]))
             case "set_mode":

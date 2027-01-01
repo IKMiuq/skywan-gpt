@@ -30,7 +30,7 @@ import time
 from collections import deque
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import AsyncIterator, Callable, Sequence
+from typing import AsyncIterator, Awaitable, Callable, Sequence
 
 from .. import instant
 from .stt import STT
@@ -40,6 +40,7 @@ STOP = "stop"
 STOP_WORDS = frozenset(
     {
         "stop", "stop it", "stop that", "wait", "hold on", "pause", "cancel", "never mind", "forget it",
+        "стоп", "остановись", "останови", "отмена", "отмени", "хватит", "погоди", "подожди",
         "停", "停下", "停一下", "停止", "停停", "别动", "别动了", "先停下", "等一下", "等等", "等一等", "稍等",
         "暂停", "取消", "算了", "不用了", "先别动",
     }
@@ -79,6 +80,14 @@ def stop_word(text: str) -> bool:
     s = _PLEASE.sub("", s)
     s = _PLEASE_END.sub("", s).strip().strip(_SEPARATORS)
     return s.casefold() in STOP_WORDS
+
+
+def media_pause_word(text: str) -> bool:
+    """A bare stop/stop word that, with no Skywan task running, pauses media."""
+    s = text.strip().strip(_SEPARATORS)
+    s = _PLEASE.sub("", s)
+    s = _PLEASE_END.sub("", s).strip().strip(_SEPARATORS)
+    return s.casefold() in {"стоп", "stop", "pause"}
 
 
 def _find_wake(low: str, wake: str) -> tuple[int, int] | None:
@@ -412,6 +421,7 @@ class ContinuousSession:
         idle_exit_s: float = _IDLE_EXIT_S,
         poll_s: float = 0.5,
         quiet_s: float = 1.5,
+        orca: Callable[[str], Awaitable[str]] | None = None,
         now: Callable[[], float] = time.monotonic,
     ):
         self.voice = voice
@@ -423,6 +433,7 @@ class ContinuousSession:
         self.idle_exit_s = idle_exit_s
         self.poll_s = poll_s
         self.quiet_s = quiet_s  # a queued reply waits for this much silence
+        self.orca = orca  # voice instruction -> Orca bridge (outside the planner)
         self.now = now
         self.results: list = []
         self.barge_ins = 0
@@ -433,6 +444,7 @@ class ContinuousSession:
         self._to_say: deque[str] = deque()
         self._speaking: asyncio.Task | None = None
         self._voice_interrupt = False
+        self._side: set[asyncio.Task] = set()  # Orca sends, outside the voice loop
         self._said_mark = 0
         self._started_at = 0.0
         voice.on_speech_start = self._speech_started
@@ -555,10 +567,18 @@ class ContinuousSession:
                 self.print("audio ended: waiting for the running task")
                 await asyncio.gather(self._running, return_exceptions=True)
                 await self._finish()
+            if self._side:
+                # Let the short Orca acceptance/status finish; the remote
+                # agent's own long work is never awaited.
+                await asyncio.gather(*list(self._side), return_exceptions=True)
             return False
         self.print(f"voice: {utt.text!r}" + ("" if utt.addressed else "  (not for me)"))
         if not utt.addressed:
             self._resume()
+            return True
+        if utt.is_command == "orca":
+            instruction = getattr(utt.intent, "text", "") or utt.text
+            self._start_orca(instruction)
             return True
         self.brain.add_utterance(utt.text)
         if utt.is_command == STOP:
@@ -566,6 +586,9 @@ class ContinuousSession:
             if self._running is not None:
                 await self._cancel("voice: stop")
                 self._say(self.stop_ack)
+            elif media_pause_word(utt.text):
+                self.print("voice: media pause")
+                self._pending.append(("пауза", instant.Intent("press", keys=("space",))))
             else:
                 self.print("voice: stop (nothing was running)")
             return True
@@ -579,10 +602,35 @@ class ContinuousSession:
         self._pending.append((utt.text, utt.intent))
         return True
 
+    def _start_orca(self, text: str) -> None:
+        """Send in the background; keep listening and speaking the status later."""
+        if self.orca is None:
+            message = (
+                "Orca: target is not configured. Set orca_target in "
+                "~/.config/skywan/config.toml to an Orca agent session id."
+            )
+            self.print(message)
+            self._say(message)
+            return
+
+        async def work() -> None:
+            try:
+                message = await self.orca(text)
+            except Exception as exc:
+                message = f"Orca: {type(exc).__name__}: {str(exc)[:160]}"
+            self.print(message)
+            self._say(message)
+
+        task = asyncio.ensure_future(work())
+        self._side.add(task)
+        task.add_done_callback(self._side.discard)
+
     # ----------------------------------------------------------------- loop
     def _idle_expired(self, queue: asyncio.Queue) -> bool:
         if self.idle_exit_s <= 0 or not queue.empty():
             return False
+        if self._side:
+            return False  # an Orca send is still reporting its acceptance
         if self.voice.transcribing:
             return False  # words were said and are still being transcribed: not idle
         last = self.voice.last_voiced_at if self.voice.last_voiced_at is not None else self.voice.last_speech_at
@@ -641,6 +689,10 @@ class ContinuousSession:
                 await asyncio.gather(self._running, return_exceptions=True)
                 self._running = None
             await cancel_orphan_turns(self.brain)
+            for task in list(self._side):
+                task.cancel()
+            if self._side:
+                await asyncio.gather(*self._side, return_exceptions=True)
             await self._stop_speech()
             self.voice.busy = self.voice.tts_active = False
             self.holding = False

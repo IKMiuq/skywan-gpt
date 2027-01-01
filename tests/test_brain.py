@@ -58,6 +58,22 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_a_reply_without_actions_ends_the_task_instead_of_repeating():
+    """A question said with `say` used to be repeated until max_turns."""
+    brain, provider, _, _ = make('say "Какой текст?"\n')
+    result = asyncio.run(brain.run("введи текст"))
+    assert result.status == "done"
+    assert result.summary == "Какой текст?"
+    assert result.turns == 1 and len(provider.calls) == 1
+
+
+def test_say_followed_by_an_action_does_not_end_as_a_reply():
+    brain, provider, _, _ = make(['say "Открываю."\nopen "Safari"\n', 'done "готово"\n'])
+    result = asyncio.run(brain.run("открой Safari"))
+    assert result.status == "done" and result.turns == 2
+    assert result.summary == "готово"
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 

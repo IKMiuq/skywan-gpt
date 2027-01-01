@@ -17,6 +17,8 @@ Skywan.app 注册了 `skywan` URL scheme（macOS 第一次会询问是否打开�
 | `skywan://composer` | 打开屏幕顶部的玻璃输入框（⌃Space 轻点同款） |
 | `skywan://ask?text=<URL 编码>` | 直接把一句话作为任务发给 Skywan（走当前模式与安全门） |
 | `skywan://popover` | 切换菜单栏对话框 |
+| `skywan://live?on=1` / `on=0` / 无参数 | 开/关/切换本地 Live（语音常开；需要麦克风权限） |
+| `skywan://settings` / `skywan://history` | 打开设置 / 历史窗口 |
 | `skywan://close` | 收起输入框与对话框 |
 | `skywan://stop` | 停止当前任务 |
 
@@ -116,7 +118,7 @@ CLI 与 Skywan.app 共用这些 Keychain 条目；环境变量优先。智谱 Co
 
 Three ways to embed Skywan, by host type:
 
-1. **Web page / web app** (e.g. callwan-ui): `skywan://` deep links — `skywan://composer` opens the top-of-screen bar, `skywan://ask?text=<urlencoded>` starts a task, `skywan://popover`, `skywan://close`, `skywan://stop`. A ready component lives in callwan-ui at `src/ui/agents/skywan-composer.tsx` (round button + glass bar; optional task status from `skywan mcp --http`). Browsers ask once before opening a custom scheme.
+1. **Web page / web app** (e.g. callwan-ui): `skywan://` deep links — `skywan://composer` opens the top-of-screen bar, `skywan://ask?text=<urlencoded>` starts a task, `skywan://popover`, `skywan://live?on=1|0` (or bare `skywan://live` to toggle), `skywan://settings`, `skywan://history`, `skywan://close`, `skywan://stop`. A ready component lives in callwan-ui at `src/ui/agents/skywan-composer.tsx` (round button + glass bar; optional task status from `skywan mcp --http`). Browsers ask once before opening a custom scheme.
 2. **Native / Electron host** (as ChatGPT.app embeds Skydive): the companion settings-socket protocol (`protocol/skywan-companion-protocol.md`): a Unix socket, a 32-byte token, NDJSON lines; `agent-ready`, state frames with settings `sections`, `open-composer`, settings read/change, `stop`, `login`, `handoff`. Spawn `skywan companion --connect <sock>` with `SKYWAN_SETTINGS_SOCKET` / `SKYWAN_SETTINGS_TOKEN`.
 3. **Other agents**: `skywan mcp` (stdio or `--http` with `SKYWAN_MCP_TOKEN`).
 

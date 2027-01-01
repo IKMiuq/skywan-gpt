@@ -207,6 +207,23 @@ def local_session():
     return s, seen
 
 
+def test_ax_query_can_name_the_application():
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        s.capabilities = {"ax.query"}
+        calls = []
+
+        async def request(key, kind, timeout, **data):
+            calls.append((kind, data))
+            return {"query_id": data["query_id"], "app": "DeepSeek Harness", "elements": [], "windows": [], "frame": [1280, 831]}
+
+        s.request = request
+        assert await s.ax_query("DeepSeek Harness") == []
+        assert calls == [("ax.query", {"query_id": calls[0][1]["query_id"], "app": "DeepSeek Harness"})]
+
+    asyncio.run(run())
+
+
 def test_live_agent_end_to_end_with_fake_backend():
     async def run():
         s, seen = local_session()

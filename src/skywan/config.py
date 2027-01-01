@@ -59,6 +59,8 @@ SKYWAN_ENVS = {
     "SKYWAN_DEXTER_URL": "dexter_url",
     "SKYWAN_POINTER_GUARD_BOX": "pointer_guard_box",
     "SKYWAN_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
+    "SKYWAN_ORCA_TARGET": "orca_target",
+    "SKYWAN_ORCA_BIN": "orca_bin",
 }
 
 LEGACY_CONFIG = Path.home() / ".config" / "freefall" / "config.toml"
@@ -74,7 +76,7 @@ CONFIG_PATHS = [
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "orca_target", "orca_bin",
 })
 
 
@@ -164,13 +166,23 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
-    stt: str = "openai:gpt-4o-mini-transcribe"
+    stt: str = "whisper:small"  # local by default: no API key, works from Finder
+    stt_language: str = "ru"
+    stt_prompt: str = "Orca, ChatGPT, DeepSeek, YouTube, браузер, заметка."
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    live_wake: str = "Мира"  # local live: only speech containing this word reaches the planner
+    local_live_stt: str = "whisper:small"  # local live always transcribes on this Mac, never with a cloud STT key
+
+    # Orca bridge (voice -> existing Orca agent, via the Orca CLI only). Empty
+    # target = disabled with a clear error; set it in the trusted user config:
+    # orca_target = "orca_session_id:..." (see `orca agent list`).
+    orca_target: str = ""
+    orca_bin: str = ""  # "" = PATH, then /Applications/Orca.app/Contents/Resources/bin/orca
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
@@ -236,8 +248,8 @@ class Config:
         envs.insert(0, env_name)
 
     def public_dict(self) -> dict[str, Any]:
-        """Config for logs. Contains env var names only, never values."""
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+        """Config for logs. Contains env var names only, never values or local handles."""
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "orca_target"}
 
 
 def _checked(key: str, current: Any, value: Any) -> Any:
